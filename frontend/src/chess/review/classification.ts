@@ -57,6 +57,22 @@ export function evalToWinPercentWhite(
   return 50 + 50 * (2 / (1 + Math.exp(-0.00368208 * cp)) - 1);
 }
 
+export function formatEvaluationScore(ev: PositionEvaluation | null): string {
+  if (!ev) return "0.0";
+  if (ev.terminal === "checkmate") {
+    return ev.winner === "w" ? "1-0" : "0-1";
+  }
+  if (ev.terminal === "draw") {
+    return "1/2";
+  }
+  if (ev.mateWhite !== null) {
+    return ev.mateWhite > 0 ? `M${ev.mateWhite}` : `-M${Math.abs(ev.mateWhite)}`;
+  }
+  const pawns = (ev.cpWhite ?? 0) / 100;
+  if (Math.abs(pawns) < 0.05) return "0.0";
+  return `${pawns > 0 ? "+" : ""}${pawns.toFixed(1)}`;
+}
+
 function winPercentForColor(winWhite: number, color: Color): number {
   return color === "w" ? winWhite : 100 - winWhite;
 }

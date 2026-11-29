@@ -1,9 +1,22 @@
-import { useEffect, useState } from "react";
+import { Chess, type Square } from "chess.js";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useSound } from "../audio/soundContext";
-import Board from "../components/Board";
-import MatchSetupPanel from "../components/MatchSetupPanel";
+import { resolveMoveSound } from "../audio/soundEvents";
 import { COLOR_NAME } from "../chess/pieces";
-import { useChessGame, type UseChessGameOptions } from "../chess/useChessGame";
+import { useGameReview } from "../chess/review/useGameReview";
+import {
+  useChessGame,
+  type BoardCell,
+  type BotStatus,
+  type GameStatus,
+  type UseChessGameOptions,
+} from "../chess/useChessGame";
+import Board from "../components/Board";
+import ClassificationBadge from "../components/ClassificationBadge";
+import CoachCard from "../components/CoachCard";
+import EvaluationBar from "../components/EvaluationBar";
+import GameReviewPanel from "../components/GameReviewPanel";
+import MatchSetupPanel from "../components/MatchSetupPanel";
 import { SoundOffIcon, SoundOnIcon } from "../layout/icons";
 
 const buttonClass =
@@ -11,6 +24,53 @@ const buttonClass =
 
 interface BoardPageProps {
   gameOptions?: UseChessGameOptions;
+}
+
+function boardSnapshotAtFen(fen: string): {
+  rows: BoardCell[][];
+  turn: "w" | "b";
+  kingInCheck: Square | null;
+} {
+  const g = new Chess(fen);
+  const rows: BoardCell[][] = g.board().map((rank, r) =>
+    rank.map((cell, f) => ({
+      square: `${"abcdefgh"[f]}${8 - r}` as Square,
+      piece: cell ? { type: cell.type, color: cell.color } : null,
+    })),
+  );
+  let kingInCheck: Square | null = null;
+  if (g.inCheck()) {
+    for (const row of rows) {
+      for (const c of row) {
+        if (c.piece?.type === "k" && c.piece.color === g.turn()) {
+          kingInCheck = c.square;
+        }
+      }
+    }
+  }
+  return { rows, turn: g.turn(), kingInCheck };
+}
+
+function formatGameStatusText(status: GameStatus, botStatus: BotStatus): string {
+  if (status.kind === "checkmate") {
+    return `Xeque-mate. Vitória das ${COLOR_NAME[status.winner]}.`;
+  }
+  if (status.kind === "resigned") {
+    return `Vitória das ${COLOR_NAME[status.winner]} por desistência.`;
+  }
+  if (status.kind === "draw") {
+    return `Empate: ${status.reason}.`;
+  }
+  if (botStatus === "loading") {
+    return "Carregando Stockfish...";
+  }
+  if (botStatus === "thinking") {
+    return "Stockfish pensando...";
+  }
+  if (status.check) {
+    return `Xeque! Vez das ${COLOR_NAME[status.turn]}.`;
+  }
+  return `Vez das ${COLOR_NAME[status.turn]}.`;
 }
 
 export default function BoardPage({ gameOptions }: BoardPageProps) {
@@ -22,7 +82,19 @@ export default function BoardPage({ gameOptions }: BoardPageProps) {
       gameOptions?.onSound?.(cue);
     },
   });
-  const { status, history, botStatus, botError } = chess;
+  const { status, history, fens, botStatus, botError } = chess;
+
+  const coachActive =
+    chess.config.mode === "bot" && chess.config.coachMode && !chess.setupOpen;
+
+  const review = useGameReview({
+    history,
+    fens,
+    coachMode: coachActive,
+    playerColor: chess.playerColor,
+    engineFactory: gameOptions?.analysisEngineFactory,
+    movetimeMs: gameOptions?.analysisMovetimeMs,
+  });
 
   const [confirmingResign, setConfirmingResign] = useState(false);
   const disarmKey = `${chess.matchStarted}:${history.length}:${chess.setupOpen}:${status.kind}`;
@@ -49,27 +121,84 @@ export default function BoardPage({ gameOptions }: BoardPageProps) {
     };
   }, [confirmingResign]);
 
-  const over = status.kind !== "playing";
-  const statusText =
-    status.kind === "checkmate"
-      ? `Xeque-mate. Vitória das ${COLOR_NAME[status.winner]}.`
-      : status.kind === "resigned"
-        ? `Vitória das ${COLOR_NAME[status.winner]} por desistência.`
-        : status.kind === "draw"
-          ? `Empate: ${status.reason}.`
-          : botStatus === "loading"
-            ? "Carregando Stockfish..."
-            : botStatus === "thinking"
-              ? "Stockfish pensando..."
-              : status.check
-                ? `Xeque! Vez das ${COLOR_NAME[status.turn]}.`
-                : `Vez das ${COLOR_NAME[status.turn]}.`;
+  const stepReviewTo = useCallback(
+    (targetPly: number, playForwardSound: boolean) => {
+      const clamped = Math.max(0, Math.min(history.length, targetPly));
+      if (playForwardSound && clamped > review.reviewPly && clamped >= 1) {
+        const move = history[clamped - 1];
+        const afterFen = fens[clamped];
+        if (move && afterFen) {
+          const afterChess = new Chess(afterFen);
+          playSound(
+            resolveMoveSound({
+              move,
+              inCheck: afterChess.inCheck(),
+              gameOver: afterChess.isGameOver(),
+              mode: chess.config.mode,
+              playerColor: chess.playerColor,
+            }),
+          );
+        }
+      }
+      review.setReviewPly(clamped);
+    },
+    [
+      chess.config.mode,
+      chess.playerColor,
+      fens,
+      history,
+      playSound,
+      review,
+    ],
+  );
 
-  const pairs: { n: number; w: string; b?: string }[] = [];
-  history.forEach((m, i) => {
-    if (i % 2 === 0) pairs.push({ n: i / 2 + 1, w: m.san });
-    else pairs[pairs.length - 1].b = m.san;
-  });
+  useEffect(() => {
+    if (!review.reviewOpen || review.reviewStatus !== "ready") return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT")
+      ) {
+        return;
+      }
+      if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        stepReviewTo(review.reviewPly - 1, false);
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        stepReviewTo(review.reviewPly + 1, true);
+      } else if (e.key === "Home") {
+        e.preventDefault();
+        stepReviewTo(0, false);
+      } else if (e.key === "End") {
+        e.preventDefault();
+        stepReviewTo(history.length, false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    history.length,
+    review.reviewOpen,
+    review.reviewPly,
+    review.reviewStatus,
+    stepReviewTo,
+  ]);
+
+  const over = status.kind !== "playing";
+  const statusText = formatGameStatusText(status, botStatus);
+
+  const pairs: { n: number; wIdx: number; bIdx?: number }[] = [];
+  for (let i = 0; i < history.length; i += 2) {
+    pairs.push({
+      n: i / 2 + 1,
+      wIdx: i,
+      bIdx: i + 1 < history.length ? i + 1 : undefined,
+    });
+  }
 
   const handleResignClick = () => {
     if (!chess.canResign) return;
@@ -80,6 +209,63 @@ export default function BoardPage({ gameOptions }: BoardPageProps) {
     setConfirmingResign(false);
     chess.resign();
   };
+
+  const handleNewMatch = () => {
+    review.exitReview();
+    chess.openSetup();
+  };
+
+  const reviewingReady = review.reviewOpen && review.reviewStatus === "ready";
+  const reviewBoardState = useMemo(() => {
+    if (!reviewingReady) return null;
+    const fen = fens[review.reviewPly] ?? fens[fens.length - 1];
+    return boardSnapshotAtFen(fen);
+  }, [fens, review.reviewPly, reviewingReady]);
+
+  const displayRows = reviewBoardState ? reviewBoardState.rows : chess.rows;
+  const displayTurn = reviewBoardState ? reviewBoardState.turn : chess.turn;
+  const displayKingInCheck = reviewBoardState
+    ? reviewBoardState.kingInCheck
+    : chess.kingInCheck;
+  let displayLastMove = chess.lastMove;
+  if (reviewingReady) {
+    displayLastMove = review.reviewPly >= 1 ? history[review.reviewPly - 1] : null;
+  }
+
+  const currentReviewItem =
+    reviewingReady && review.reviewPly >= 1
+      ? review.plies[review.reviewPly - 1]
+      : undefined;
+
+  const liveLastReviewed =
+    !review.reviewOpen && coachActive && history.length > 0
+      ? review.plies[history.length - 1]
+      : undefined;
+
+  const activeBadgeSource = reviewingReady ? currentReviewItem : liveLastReviewed;
+  const badgeOverlay = activeBadgeSource
+    ? {
+        square: activeBadgeSource.to,
+        classification: activeBadgeSource.classification,
+      }
+    : null;
+
+  let bestMoveArrow = null;
+  if (reviewingReady && review.showBestMoveArrow && currentReviewItem?.bestMove) {
+    bestMoveArrow = currentReviewItem.bestMove;
+  } else if (
+    !reviewingReady &&
+    coachActive &&
+    review.coachShowBestArrow &&
+    review.latestCoachPly?.bestMove
+  ) {
+    bestMoveArrow = review.latestCoachPly.bestMove;
+  }
+
+  const showEvalBar = review.reviewOpen || coachActive;
+  const activeEval = reviewingReady
+    ? currentReviewItem?.evalAfter ?? null
+    : review.liveEval;
 
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-4 px-3 py-4 sm:gap-6 sm:px-6 sm:py-8">
@@ -106,118 +292,224 @@ export default function BoardPage({ gameOptions }: BoardPageProps) {
         </button>
       </header>
 
-      <div className="grid items-start gap-4 sm:gap-6 lg:grid-cols-[minmax(0,40rem)_minmax(20rem,1fr)]">
-        <div className="mx-auto w-full max-w-[min(40rem,calc(100dvh-12rem))] min-w-0 lg:max-w-none">
-          <Board
-            rows={chess.rows}
-            turn={chess.turn}
-            flipped={chess.flipped}
-            interactive={chess.canPlayerMove}
-            lastMove={chess.lastMove}
-            kingInCheck={chess.kingInCheck}
-            pending={chess.pending}
-            legalTargets={chess.legalTargets}
-            onMove={chess.tryMove}
-            onPromote={chess.confirmPromotion}
-            onCancelPromotion={chess.cancelPromotion}
-            onIllegalMove={() => playSound("illegal")}
-          />
+      <div className="grid items-start gap-4 sm:gap-6 lg:grid-cols-[minmax(0,42rem)_minmax(20rem,1fr)]">
+        <div
+          className={`mx-auto w-full max-w-[min(40rem,calc(100dvh-12rem))] min-w-0 lg:max-w-none ${
+            showEvalBar
+              ? "grid gap-2 lg:grid-cols-[2rem_minmax(0,1fr)] lg:items-stretch lg:gap-3"
+              : ""
+          }`}
+        >
+          {showEvalBar && (
+            <>
+              <div className="lg:hidden">
+                <EvaluationBar
+                  evaluation={activeEval}
+                  flipped={chess.flipped}
+                  orientation="horizontal"
+                />
+              </div>
+              <div className="hidden lg:block">
+                <EvaluationBar
+                  evaluation={activeEval}
+                  flipped={chess.flipped}
+                  orientation="vertical"
+                />
+              </div>
+            </>
+          )}
+
+          <div className="min-w-0">
+            <Board
+              rows={displayRows}
+              turn={displayTurn}
+              flipped={chess.flipped}
+              interactive={!review.reviewOpen && chess.canPlayerMove}
+              lastMove={displayLastMove}
+              kingInCheck={displayKingInCheck}
+              pending={review.reviewOpen ? null : chess.pending}
+              legalTargets={chess.legalTargets}
+              onMove={chess.tryMove}
+              onPromote={chess.confirmPromotion}
+              onCancelPromotion={chess.cancelPromotion}
+              onIllegalMove={() => playSound("illegal")}
+              badgeOverlay={badgeOverlay}
+              bestMoveArrow={bestMoveArrow}
+            />
+          </div>
         </div>
 
         <aside className="grid min-w-0 gap-4">
-          <div className="grid gap-3">
-            <MatchSetupPanel
-              open={chess.setupOpen}
-              config={chess.config}
-              playerColor={chess.playerColor}
-              onChange={chess.setConfig}
-              onStart={() => chess.startMatch()}
+          {review.reviewOpen ? (
+            <GameReviewPanel
+              status={review.reviewStatus}
+              error={review.reviewError}
+              progress={review.progress}
+              history={history}
+              plies={review.plies}
+              summary={review.summary}
+              reviewPly={review.reviewPly}
+              hasKeyErrors={review.keyErrorPlies.length > 0}
+              showBestArrow={review.showBestMoveArrow}
+              onSelectPly={(ply) => stepReviewTo(ply, ply > review.reviewPly)}
+              onStepTo={stepReviewTo}
+              onNextError={() => {
+                review.jumpToNextKeyError();
+              }}
+              onToggleBestArrow={() => review.setShowBestMoveArrow((v) => !v)}
+              onFlipBoard={() => chess.setFlipped((f) => !f)}
+              onRetryReview={review.startReview}
+              onCancelReview={review.cancelReview}
+              onExitReview={review.exitReview}
+              onNewMatch={handleNewMatch}
             />
+          ) : (
+            <>
+              <div className="grid gap-3">
+                <MatchSetupPanel
+                  open={chess.setupOpen}
+                  config={chess.config}
+                  playerColor={chess.playerColor}
+                  onChange={chess.setConfig}
+                  onStart={() => chess.startMatch()}
+                />
 
-            <p
-              role="status"
-              aria-live="polite"
-              className={`rounded-sm border-2 border-line px-3 py-2 font-display text-lg font-bold ${
-                over ? "bg-accent text-accent-ink" : "bg-surface"
-              }`}
-            >
-              {statusText}
-            </p>
-
-            {botStatus === "error" && (
-              <div
-                role="alert"
-                className="grid gap-2 rounded-sm border-2 border-line bg-surface p-3"
-              >
-                <p className="text-sm font-semibold">
-                  {botError ?? "Não foi possível calcular o lance do Stockfish."}
-                </p>
-                <button
-                  type="button"
-                  onClick={chess.retryBotMove}
-                  className="min-h-11 rounded-sm border-2 border-line bg-accent px-3 text-sm font-semibold text-accent-ink hover:opacity-95 active:translate-y-px"
+                <p
+                  role="status"
+                  aria-live="polite"
+                  className={`rounded-sm border-2 border-line px-3 py-2 font-display text-lg font-bold ${
+                    over ? "bg-accent text-accent-ink" : "bg-surface"
+                  }`}
                 >
-                  Tentar novamente
-                </button>
+                  {statusText}
+                </p>
+
+                {over && history.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={review.startReview}
+                    className="min-h-11 w-full rounded-sm border-2 border-line bg-accent px-4 py-2 font-display text-base font-bold text-accent-ink hover:opacity-95 active:translate-y-px"
+                  >
+                    Revisar partida
+                  </button>
+                )}
+
+                {coachActive && !over && (
+                  <CoachCard
+                    latestPly={review.latestCoachPly}
+                    canRetry={chess.canUndo}
+                    showBestArrow={review.coachShowBestArrow}
+                    onToggleBestArrow={() =>
+                      review.setCoachShowBestArrow((v) => !v)
+                    }
+                    onRetryMove={chess.undo}
+                  />
+                )}
+
+                {botStatus === "error" && (
+                  <div
+                    role="alert"
+                    className="grid gap-2 rounded-sm border-2 border-line bg-surface p-3"
+                  >
+                    <p className="text-sm font-semibold">
+                      {botError ??
+                        "Não foi possível calcular o lance do Stockfish."}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={chess.retryBotMove}
+                      className="min-h-11 rounded-sm border-2 border-line bg-accent px-3 text-sm font-semibold text-accent-ink hover:opacity-95 active:translate-y-px"
+                    >
+                      Tentar novamente
+                    </button>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    className={buttonClass}
+                    onClick={chess.undo}
+                    disabled={!chess.canUndo}
+                  >
+                    Desfazer
+                  </button>
+                  <button
+                    type="button"
+                    className={buttonClass}
+                    onClick={() => chess.setFlipped((f) => !f)}
+                  >
+                    Virar tabuleiro
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleResignClick}
+                    disabled={!chess.canResign}
+                    className={
+                      confirmingResign
+                        ? "min-h-11 rounded-sm border-2 border-line bg-accent px-3 py-1.5 font-semibold text-accent-ink underline decoration-2 underline-offset-4 active:translate-y-px"
+                        : buttonClass
+                    }
+                  >
+                    {confirmingResign ? "Confirmar desistência?" : "Desistir"}
+                  </button>
+                  <button
+                    type="button"
+                    className={buttonClass}
+                    onClick={handleNewMatch}
+                  >
+                    Nova partida
+                  </button>
+                </div>
               </div>
-            )}
 
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                className={buttonClass}
-                onClick={chess.undo}
-                disabled={!chess.canUndo}
-              >
-                Desfazer
-              </button>
-              <button
-                type="button"
-                className={buttonClass}
-                onClick={() => chess.setFlipped((f) => !f)}
-              >
-                Virar tabuleiro
-              </button>
-              <button
-                type="button"
-                onClick={handleResignClick}
-                disabled={!chess.canResign}
-                className={
-                  confirmingResign
-                    ? "min-h-11 rounded-sm border-2 border-line bg-accent px-3 py-1.5 font-semibold text-accent-ink underline decoration-2 underline-offset-4 active:translate-y-px"
-                    : buttonClass
-                }
-              >
-                {confirmingResign ? "Confirmar desistência?" : "Desistir"}
-              </button>
-              <button
-                type="button"
-                className={buttonClass}
-                onClick={chess.openSetup}
-              >
-                Nova partida
-              </button>
-            </div>
-          </div>
-
-          <section aria-labelledby="moves-title">
-            <h2 id="moves-title" className="font-display text-lg font-bold">
-              Lances
-            </h2>
-            {pairs.length === 0 ? (
-              <p className="mt-2 text-ink-soft">Nenhum lance ainda. As brancas começam.</p>
-            ) : (
-              <ol className="mt-2 grid max-h-56 grid-cols-[auto_1fr_1fr] gap-x-4 gap-y-1 overflow-y-auto font-mono text-sm lg:max-h-80">
-                {pairs.map((p) => (
-                  <li key={p.n} className="col-span-3 grid grid-cols-subgrid">
-                    <span className="text-ink-soft">{p.n}.</span>
-                    <span>{p.w}</span>
-                    <span>{p.b ?? ""}</span>
-                  </li>
-                ))}
-              </ol>
-            )}
-          </section>
+              <section aria-labelledby="moves-title">
+                <h2 id="moves-title" className="font-display text-lg font-bold">
+                  Lances
+                </h2>
+                {pairs.length === 0 ? (
+                  <p className="mt-2 text-ink-soft">
+                    Nenhum lance ainda. As brancas começam.
+                  </p>
+                ) : (
+                  <ol className="mt-2 grid max-h-56 grid-cols-[auto_1fr_1fr] gap-x-4 gap-y-1 overflow-y-auto font-mono text-sm lg:max-h-80">
+                    {pairs.map((p) => {
+                      const wRev = coachActive ? review.plies[p.wIdx] : undefined;
+                      const bRev =
+                        coachActive && p.bIdx !== undefined
+                          ? review.plies[p.bIdx]
+                          : undefined;
+                      return (
+                        <li key={p.n} className="col-span-3 grid grid-cols-subgrid items-center">
+                          <span className="text-ink-soft">{p.n}.</span>
+                          <span className="inline-flex items-center gap-1.5">
+                            {wRev && (
+                              <ClassificationBadge
+                                classification={wRev.classification}
+                                size="sm"
+                              />
+                            )}
+                            <span>{history[p.wIdx].san}</span>
+                          </span>
+                          <span className="inline-flex items-center gap-1.5">
+                            {bRev && (
+                              <ClassificationBadge
+                                classification={bRev.classification}
+                                size="sm"
+                              />
+                            )}
+                            <span>
+                              {p.bIdx !== undefined ? history[p.bIdx].san : ""}
+                            </span>
+                          </span>
+                        </li>
+                      );
+                    })}
+                  </ol>
+                )}
+              </section>
+            </>
+          )}
         </aside>
       </div>
     </div>

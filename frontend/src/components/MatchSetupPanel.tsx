@@ -60,7 +60,9 @@ export default function MatchSetupPanel({
     const summary =
       config.mode === "local"
         ? "2 jogadores no mesmo dispositivo."
-        : `Contra Stockfish (${formatDifficulty(config.difficulty)}), você joga de ${COLOR_NAME[playerColor]}.`;
+        : config.coachMode
+          ? `Bot treinador Stockfish (${formatDifficulty(config.difficulty)}), você joga de ${COLOR_NAME[playerColor]}.`
+          : `Contra Stockfish (${formatDifficulty(config.difficulty)}), você joga de ${COLOR_NAME[playerColor]}.`;
 
     return (
       <div className="rounded-sm border-2 border-line bg-surface px-3 py-2 text-sm font-semibold">
@@ -179,6 +181,26 @@ export default function MatchSetupPanel({
                 Máximo
               </button>
             </div>
+          </div>
+
+          <div className="grid gap-1 rounded-sm border-2 border-line bg-paper p-2.5">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={config.coachMode}
+              onClick={() => onChange({ coachMode: !config.coachMode })}
+              className={`flex min-h-11 w-full items-center justify-between gap-2 rounded-sm border-2 border-line px-3 py-1.5 text-left text-sm font-semibold active:translate-y-px ${
+                config.coachMode ? optionActive : "bg-surface text-ink hover:bg-surface-strong"
+              }`}
+            >
+              <span>Jogar contra o bot treinador</span>
+              <span className="shrink-0 text-xs">
+                {config.coachMode ? "Ativo" : "Desativado"}
+              </span>
+            </button>
+            <p className="px-0.5 text-xs text-ink-soft">
+              Avalia cada lance ao vivo com selos, barra de avaliação e dicas táticas curtas.
+            </p>
           </div>
         </>
       )}
