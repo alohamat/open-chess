@@ -1,5 +1,5 @@
 import type { Move, Square } from "chess.js";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { BADGE_VISUALS, CLASSIFICATION_META } from "../chess/review/classification";
 import type { MoveClassification } from "../chess/review/types";
 import type { BoardCell, PendingPromotion, PromotionPiece } from "../chess/useChessGame";
@@ -111,8 +111,14 @@ export default function Board({
   const [focusSq, setFocusSq] = useState<Square>("e2");
   const [drag, setDrag] = useState<DragState | null>(null);
   const [rejected, setRejected] = useState<Square | null>(null);
+  const [moveAnim, setMoveAnim] = useState<{
+    offsets: Map<Square, { dx: number; dy: number }>;
+    active: boolean;
+  } | null>(null);
   const boardRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<DragState | null>(null);
+  const skipNextAnimationRef = useRef(false);
+  const prevLastMoveRef = useRef<Move | null>(null);
 
   const targets = selected ? legalTargets(selected) : [];
   const targetMap = new Map(targets.map((m) => [m.to, m]));
@@ -132,6 +138,59 @@ export default function Board({
     const t = window.setTimeout(() => setRejected(null), 450);
     return () => window.clearTimeout(t);
   }, [rejected]);
+
+  useLayoutEffect(() => {
+    if (lastMove === prevLastMoveRef.current) return;
+    prevLastMoveRef.current = lastMove;
+
+    if (!lastMove) {
+      setMoveAnim(null);
+      return;
+    }
+    if (skipNextAnimationRef.current) {
+      skipNextAnimationRef.current = false;
+      setMoveAnim(null);
+      return;
+    }
+
+    const offsets = new Map<Square, { dx: number; dy: number }>();
+    const fromPos = squareBoardCoords(lastMove.from, flipped);
+    const toPos = squareBoardCoords(lastMove.to, flipped);
+    offsets.set(lastMove.to, {
+      dx: (fromPos.col - toPos.col) * 100,
+      dy: (fromPos.row - toPos.row) * 100,
+    });
+
+    if (lastMove.flags.includes("k") || lastMove.flags.includes("q")) {
+      const rank = lastMove.color === "w" ? "1" : "8";
+      const rookFrom = (lastMove.flags.includes("k") ? `h${rank}` : `a${rank}`) as Square;
+      const rookTo = (lastMove.flags.includes("k") ? `f${rank}` : `d${rank}`) as Square;
+      const rFrom = squareBoardCoords(rookFrom, flipped);
+      const rTo = squareBoardCoords(rookTo, flipped);
+      offsets.set(rookTo, {
+        dx: (rFrom.col - rTo.col) * 100,
+        dy: (rFrom.row - rTo.row) * 100,
+      });
+    }
+
+    setMoveAnim({ offsets, active: false });
+
+    let raf2 = 0;
+    const raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => {
+        setMoveAnim((prev) => (prev ? { ...prev, active: true } : null));
+      });
+    });
+    const timer = window.setTimeout(() => {
+      setMoveAnim(null);
+    }, 200);
+
+    return () => {
+      cancelAnimationFrame(raf1);
+      cancelAnimationFrame(raf2);
+      window.clearTimeout(timer);
+    };
+  }, [lastMove, flipped]);
 
   const cellAt = useCallback(
     (sq: Square) => {
@@ -225,7 +284,12 @@ export default function Board({
         return;
       }
       const to = squareFromPoint(e.clientX, e.clientY);
-      if (to && to !== d.from) attempt(d.from, to);
+      if (to && to !== d.from) {
+        skipNextAnimationRef.current = true;
+        if (!attempt(d.from, to)) {
+          skipNextAnimationRef.current = false;
+        }
+      }
     };
     const cancel = () => {
       dragRef.current = null;
@@ -384,14 +448,30 @@ export default function Board({
                           {sq[0]}
                         </span>
                       )}
-                      {cell.piece && (
-                        <span
-                          aria-hidden
-                          className={`piece relative ${cell.piece.color === "w" ? "piece-w" : "piece-b"} ${isDragSource ? "opacity-30" : ""}`}
-                        >
-                          {glyph(cell.piece.type)}
-                        </span>
-                      )}
+                      {cell.piece && (() => {
+                        const animOffset = moveAnim?.offsets.get(sq);
+                        return (
+                          <span
+                            aria-hidden
+                            style={
+                              animOffset
+                                ? {
+                                    transform: moveAnim?.active
+                                      ? "translate3d(0, 0, 0)"
+                                      : `translate3d(${animOffset.dx}%, ${animOffset.dy}%, 0)`,
+                                    transition: moveAnim?.active
+                                      ? "transform 180ms cubic-bezier(0.22, 1, 0.36, 1)"
+                                      : "none",
+                                    willChange: "transform",
+                                  }
+                                : undefined
+                            }
+                            className={`piece relative ${cell.piece.color === "w" ? "piece-w" : "piece-b"} ${isDragSource ? "opacity-30" : ""} ${animOffset ? "z-20" : ""}`}
+                          >
+                            {glyph(cell.piece.type)}
+                          </span>
+                        );
+                      })()}
                     </button>
                   </div>
                 );
