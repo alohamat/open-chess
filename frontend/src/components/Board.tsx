@@ -16,6 +16,7 @@ interface BoardProps {
   onMove: (from: Square, to: Square) => boolean;
   onPromote: (piece: PromotionPiece) => void;
   onCancelPromotion: () => void;
+  onIllegalMove?: () => void;
 }
 
 interface DragState {
@@ -48,6 +49,7 @@ export default function Board({
   onMove,
   onPromote,
   onCancelPromotion,
+  onIllegalMove,
 }: BoardProps) {
   const [selected, setSelected] = useState<Square | null>(null);
   const [focusSq, setFocusSq] = useState<Square>("e2");
@@ -85,10 +87,13 @@ export default function Board({
   const attempt = useCallback(
     (from: Square, to: Square) => {
       const ok = onMove(from, to);
-      if (!ok) setRejected(to);
+      if (!ok) {
+        setRejected(to);
+        onIllegalMove?.();
+      }
       return ok;
     },
-    [onMove],
+    [onIllegalMove, onMove],
   );
 
   const press = (sq: Square, wasSelected: boolean) => {
@@ -100,7 +105,10 @@ export default function Board({
       if (piece && piece.color === turn) {
         setSelected(wasSelected ? null : sq);
       } else {
-        if (selected && !targetMap.has(sq)) setRejected(sq);
+        if (selected && !targetMap.has(sq)) {
+          setRejected(sq);
+          onIllegalMove?.();
+        }
         setSelected(null);
       }
   };

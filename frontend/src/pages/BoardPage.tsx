@@ -1,8 +1,10 @@
 import { useEffect, useState } from "react";
+import { useSound } from "../audio/soundContext";
 import Board from "../components/Board";
 import MatchSetupPanel from "../components/MatchSetupPanel";
 import { COLOR_NAME } from "../chess/pieces";
 import { useChessGame, type UseChessGameOptions } from "../chess/useChessGame";
+import { SoundOffIcon, SoundOnIcon } from "../layout/icons";
 
 const buttonClass =
   "min-h-11 rounded-sm border-2 border-line bg-paper px-3 py-1.5 font-semibold hover:bg-surface active:translate-y-px active:bg-surface-strong disabled:border-ink-soft/40 disabled:bg-transparent disabled:text-ink-soft/60 disabled:hover:bg-transparent";
@@ -12,7 +14,14 @@ interface BoardPageProps {
 }
 
 export default function BoardPage({ gameOptions }: BoardPageProps) {
-  const chess = useChessGame(gameOptions);
+  const { soundEnabled, toggleSound, playSound } = useSound();
+  const chess = useChessGame({
+    ...gameOptions,
+    onSound: (cue) => {
+      playSound(cue);
+      gameOptions?.onSound?.(cue);
+    },
+  });
   const { status, history, botStatus, botError } = chess;
 
   const [confirmingResign, setConfirmingResign] = useState(false);
@@ -74,8 +83,27 @@ export default function BoardPage({ gameOptions }: BoardPageProps) {
 
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-4 px-3 py-4 sm:gap-6 sm:px-6 sm:py-8">
-      <header>
+      <header className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="font-display text-2xl font-bold sm:text-3xl">Jogar</h1>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={soundEnabled}
+          onClick={toggleSound}
+          className={`inline-flex min-h-11 items-center gap-2 rounded-sm border-2 border-line px-3 py-1.5 text-sm font-semibold active:translate-y-px ${
+            soundEnabled
+              ? "bg-surface text-ink hover:bg-surface-strong"
+              : "bg-paper text-ink hover:bg-surface-strong"
+          }`}
+        >
+          {soundEnabled ? (
+            <SoundOnIcon className="size-5 shrink-0" />
+          ) : (
+            <SoundOffIcon className="size-5 shrink-0" />
+          )}
+          <span className="sr-only">Efeitos sonoros, </span>
+          <span>{soundEnabled ? "Som: ligado" : "Som: mudo"}</span>
+        </button>
       </header>
 
       <div className="grid items-start gap-4 sm:gap-6 lg:grid-cols-[minmax(0,40rem)_minmax(20rem,1fr)]">
@@ -92,6 +120,7 @@ export default function BoardPage({ gameOptions }: BoardPageProps) {
             onMove={chess.tryMove}
             onPromote={chess.confirmPromotion}
             onCancelPromotion={chess.cancelPromotion}
+            onIllegalMove={() => playSound("illegal")}
           />
         </div>
 

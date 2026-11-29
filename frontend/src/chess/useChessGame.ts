@@ -1,5 +1,6 @@
 import { Chess, type Color, type Move, type PieceSymbol, type Square } from "chess.js";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { resolveMoveSound, type SoundCue } from "../audio/soundEvents";
 import { createStockfishEngine } from "./bot/stockfishEngine";
 import { DEFAULT_BOT_ELO, type BotDifficulty, type BotEngine, type UciMove } from "./bot/types";
 
@@ -34,6 +35,7 @@ export interface UseChessGameOptions {
   engineFactory?: () => BotEngine;
   minBotMoveMs?: number;
   randomColor?: () => Color;
+  onSound?: (cue: SoundCue) => void;
 }
 
 const DEFAULT_CONFIG: MatchConfig = {
@@ -125,19 +127,36 @@ export function useChessGame(options?: UseChessGameOptions) {
     };
   }, []);
 
+  const emitMoveSound = useCallback(
+    (applied: Move) => {
+      const s = stateRef.current;
+      optionsRef.current?.onSound?.(
+        resolveMoveSound({
+          move: applied,
+          inCheck: game.inCheck(),
+          gameOver: game.isGameOver(),
+          mode: s.config.mode,
+          playerColor: s.playerColor,
+        }),
+      );
+    },
+    [game],
+  );
+
   const applyBotMove = useCallback(
     (move: UciMove, reqId: number) => {
       if (requestIdRef.current !== reqId) return;
       pacingTimerRef.current = null;
       abortRef.current = null;
-      game.move({ from: move.from, to: move.to, promotion: move.promotion });
+      const applied = game.move({ from: move.from, to: move.to, promotion: move.promotion });
       engineWarmRef.current = true;
       stateRef.current.botStatus = "idle";
       setBotStatus("idle");
       setBotError(null);
+      emitMoveSound(applied);
       sync();
     },
-    [game, sync],
+    [emitMoveSound, game, sync],
   );
 
   const runBotTurn = useCallback(
@@ -233,6 +252,7 @@ export function useChessGame(options?: UseChessGameOptions) {
       } else {
         setFlipped(false);
       }
+      optionsRef.current?.onSound?.("game-start");
       sync();
 
       if (nextConfig.mode === "bot" && game.turn() !== resolvedColor) {
@@ -338,7 +358,8 @@ export function useChessGame(options?: UseChessGameOptions) {
         setPending({ from, to });
         return true;
       }
-      game.move({ from, to });
+      const applied = game.move({ from, to });
+      emitMoveSound(applied);
       sync();
       const s = stateRef.current;
       if (s.config.mode === "bot" && !game.isGameOver() && game.turn() !== s.playerColor) {
@@ -346,21 +367,22 @@ export function useChessGame(options?: UseChessGameOptions) {
       }
       return true;
     },
-    [canMoveNow, ensureImplicitStartOnMove, game, runBotTurn, sync],
+    [canMoveNow, emitMoveSound, ensureImplicitStartOnMove, game, runBotTurn, sync],
   );
 
   const confirmPromotion = useCallback(
     (piece: PromotionPiece) => {
       if (!pending || !canMoveNow()) return;
-      game.move({ from: pending.from, to: pending.to, promotion: piece });
+      const applied = game.move({ from: pending.from, to: pending.to, promotion: piece });
       setPending(null);
+      emitMoveSound(applied);
       sync();
       const s = stateRef.current;
       if (s.config.mode === "bot" && !game.isGameOver() && game.turn() !== s.playerColor) {
         runBotTurn(s.config.difficulty);
       }
     },
-    [canMoveNow, game, pending, runBotTurn, sync],
+    [canMoveNow, emitMoveSound, game, pending, runBotTurn, sync],
   );
 
   const cancelPromotion = useCallback(() => setPending(null), []);
@@ -405,6 +427,7 @@ export function useChessGame(options?: UseChessGameOptions) {
           : "w";
     s.resignedWinner = winner;
     setResignedWinner(winner);
+    optionsRef.current?.onSound?.("game-end");
     sync();
   }, [cancelBotTurn, game, sync]);
 

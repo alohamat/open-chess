@@ -51,3 +51,35 @@ export function LogoMark(props: IconProps) {
     </svg>
   );
 }
+
+/** Speaker with two acoustic waves: active audio cue state. */
+export function SoundOnIcon(props: IconProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="M4 9.5h3.6L12.5 5v14l-4.9-4.5H4a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1Z" fill="currentColor" />
+      <path
+        d="M15.8 8.6a5 5 0 0 1 0 6.8M18.6 6a8.6 8.6 0 0 1 0 12"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2.1"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+/** Speaker with diagonal cross: muted audio cue state. */
+export function SoundOffIcon(props: IconProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="M4 9.5h3.6L12.5 5v14l-4.9-4.5H4a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1Z" fill="currentColor" />
+      <path
+        d="m16 9 5 6m0-6-5 6"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2.2"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
