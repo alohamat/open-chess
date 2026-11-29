@@ -1,0 +1,363 @@
+import { Chess, type Color, type Square } from "chess.js";
+import { createWorkerTransport, parseUciBestMove } from "../bot/stockfishEngine";
+import type { UciMove, UciTransport } from "../bot/types";
+import type { PromotionPiece } from "../useChessGame";
+import type { AnalysisEngine, EvaluateRequest, PositionEvaluation, PvLine } from "./types";
+
+const DEFAULT_ANALYSIS_MOVETIME_MS = 150;
+const PROMO_SET = new Set<PromotionPiece>(["q", "r", "b", "n"]);
+
+export function normalizeFenKey(fen: string): string {
+  const parts = fen.trim().split(/\s+/);
+  return parts.slice(0, 4).join(" ");
+}
+
+function parseUciCoordinateMove(token: string): UciMove | null {
+  const m = /^([a-h][1-8])([a-h][1-8])([qrbn])?$/.exec(token);
+  if (!m) return null;
+  const from = m[1] as Square;
+  const to = m[2] as Square;
+  const promo = m[3] as PromotionPiece | undefined;
+  if (promo && PROMO_SET.has(promo)) {
+    return { from, to, promotion: promo };
+  }
+  return { from, to };
+}
+
+export function parseUciInfoLine(rawLine: string, turn: Color): PvLine | null {
+  const line = rawLine.trim();
+  if (!line.startsWith("info ")) return null;
+  // Aspiration fail-high / fail-low lines report incomplete bounds rather than true PV scores.
+  if (/\b(?:upperbound|lowerbound)\b/.test(line)) return null;
+
+  const depthMatch = /\bdepth\s+(\d+)\b/.exec(line);
+  const scoreMatch = /\bscore\s+(cp|mate)\s+(-?\d+)\b/.exec(line);
+  if (!depthMatch || !scoreMatch) return null;
+
+  const depth = Number(depthMatch[1]);
+  const multipvMatch = /\bmultipv\s+(\d+)\b/.exec(line);
+  const multipv = multipvMatch ? Number(multipvMatch[1]) : 1;
+
+  const sign = turn === "w" ? 1 : -1;
+  const rawScore = Number(scoreMatch[2]);
+  const cpWhite = scoreMatch[1] === "cp" ? rawScore * sign : null;
+  const mateWhite = scoreMatch[1] === "mate" ? rawScore * sign : null;
+
+  const pv: UciMove[] = [];
+  const pvMatch = /\bpv\s+(.+)$/.exec(line);
+  if (pvMatch) {
+    for (const tok of pvMatch[1].trim().split(/\s+/)) {
+      const parsed = parseUciCoordinateMove(tok);
+      if (!parsed) break;
+      pv.push(parsed);
+    }
+  }
+
+  return {
+    multipv,
+    depth,
+    cpWhite,
+    mateWhite,
+    pv,
+  };
+}
+
+function createAbortError(): Error {
+  const err = new Error("Análise cancelada.");
+  err.name = "AbortError";
+  return err;
+}
+
+interface EvalJob {
+  req: EvaluateRequest;
+  fenKey: string;
+  turn: Color;
+  multiPv: 1 | 2;
+  linesByPv: Map<number, PvLine>;
+  resolve: (ev: PositionEvaluation) => void;
+  reject: (err: Error) => void;
+  cleanupAbort: () => void;
+}
+
+type EnginePhase = "idle" | "waiting_uciok" | "waiting_readyok" | "searching" | "draining_stop";
+
+export function createAnalysisEngine(
+  createTransport: () => UciTransport = createWorkerTransport,
+): AnalysisEngine {
+  let transport: UciTransport | null = null;
+  let unbindMessage: (() => void) | null = null;
+  let unbindError: (() => void) | null = null;
+  let uciReady = false;
+  let configuredMultiPv: number | null = null;
+  let phase: EnginePhase = "idle";
+  let activeJob: EvalJob | null = null;
+  const queue: EvalJob[] = [];
+  const cache = new Map<string, { multiPv: 1 | 2; evaluation: PositionEvaluation }>();
+
+  const teardownTransport = () => {
+    unbindMessage?.();
+    unbindError?.();
+    unbindMessage = null;
+    unbindError = null;
+    transport?.terminate();
+    transport = null;
+    uciReady = false;
+    configuredMultiPv = null;
+    phase = "idle";
+  };
+
+  const sendOptionsAndReady = (job: EvalJob) => {
+    if (!transport) return;
+    if (configuredMultiPv === null) {
+      transport.postMessage("setoption name UCI_LimitStrength value false");
+    }
+    if (configuredMultiPv !== job.multiPv) {
+      transport.postMessage(`setoption name MultiPV value ${job.multiPv}`);
+      configuredMultiPv = job.multiPv;
+    }
+    transport.postMessage("isready");
+    phase = "waiting_readyok";
+  };
+
+  const finalizeEvaluation = (job: EvalJob, bestMoveLine: string): PositionEvaluation => {
+    const sortedLines = [...job.linesByPv.values()].sort((a, b) => a.multipv - b.multipv);
+    const parsedBest = parseUciBestMove(bestMoveLine) ?? sortedLines[0]?.pv[0] ?? null;
+    const topLine = sortedLines[0];
+
+    const evaluation: PositionEvaluation = {
+      fenKey: job.fenKey,
+      turn: job.turn,
+      terminal: null,
+      winner: null,
+      bestMove: parsedBest,
+      cpWhite: topLine ? topLine.cpWhite : 0,
+      mateWhite: topLine ? topLine.mateWhite : null,
+      lines: sortedLines,
+    };
+
+    const existing = cache.get(job.fenKey);
+    if (!existing || job.multiPv >= existing.multiPv) {
+      cache.set(job.fenKey, { multiPv: job.multiPv, evaluation });
+    }
+    return evaluation;
+  };
+
+  const handleTransportError = (err: Error) => {
+    teardownTransport();
+    const current = activeJob;
+    activeJob = null;
+    if (current) {
+      current.cleanupAbort();
+      current.reject(err);
+    }
+    while (queue.length > 0) {
+      const queued = queue.shift()!;
+      queued.cleanupAbort();
+      queued.reject(err);
+    }
+  };
+
+  const handleLine = (rawLine: string) => {
+    for (const part of rawLine.split(/\r?\n/)) {
+      const line = part.trim();
+      if (!line) continue;
+
+      if (line.startsWith("info string CRITICAL ERROR")) {
+        handleTransportError(new Error(line));
+        return;
+      }
+
+      if (line === "uciok" && phase === "waiting_uciok") {
+        uciReady = true;
+        if (activeJob) {
+          sendOptionsAndReady(activeJob);
+        } else {
+          phase = "idle";
+          pump();
+        }
+        continue;
+      }
+
+      if (line === "readyok" && phase === "waiting_readyok") {
+        if (!activeJob || !transport) {
+          phase = "idle";
+          pump();
+          continue;
+        }
+        const ms = activeJob.req.movetimeMs ?? DEFAULT_ANALYSIS_MOVETIME_MS;
+        transport.postMessage(`position fen ${activeJob.req.fen}`);
+        transport.postMessage(`go movetime ${ms}`);
+        phase = "searching";
+        continue;
+      }
+
+      if (phase === "searching" && activeJob && line.startsWith("info ")) {
+        const parsed = parseUciInfoLine(line, activeJob.turn);
+        if (parsed && parsed.multipv <= activeJob.multiPv) {
+          const prev = activeJob.linesByPv.get(parsed.multipv);
+          if (!prev || parsed.depth >= prev.depth) {
+            activeJob.linesByPv.set(parsed.multipv, parsed);
+          }
+        }
+        continue;
+      }
+
+      if (line.startsWith("bestmove")) {
+        if (phase === "draining_stop") {
+          phase = "idle";
+          pump();
+          continue;
+        }
+        if (phase === "searching") {
+          const job = activeJob;
+          activeJob = null;
+          phase = "idle";
+          if (job) {
+            job.cleanupAbort();
+            const evaluation = finalizeEvaluation(job, line);
+            job.resolve(evaluation);
+          }
+          pump();
+        }
+      }
+    }
+  };
+
+  const ensureTransport = () => {
+    if (transport) return;
+    transport = createTransport();
+    unbindMessage = transport.onMessage(handleLine);
+    unbindError = transport.onError ? transport.onError(handleTransportError) : null;
+  };
+
+  const pump = () => {
+    if (phase !== "idle" || activeJob !== null || queue.length === 0) return;
+    const next = queue.shift()!;
+    const cached = cache.get(next.fenKey);
+    if (cached && cached.multiPv >= next.multiPv) {
+      next.cleanupAbort();
+      next.resolve(cached.evaluation);
+      pump();
+      return;
+    }
+
+    activeJob = next;
+    try {
+      ensureTransport();
+      if (!uciReady) {
+        phase = "waiting_uciok";
+        transport!.postMessage("uci");
+      } else {
+        sendOptionsAndReady(next);
+      }
+    } catch (e) {
+      const err = e instanceof Error ? e : new Error(String(e));
+      handleTransportError(err);
+    }
+  };
+
+  const abortJob = (job: EvalJob) => {
+    const idx = queue.indexOf(job);
+    if (idx !== -1) {
+      queue.splice(idx, 1);
+      job.cleanupAbort();
+      job.reject(createAbortError());
+      return;
+    }
+    if (activeJob === job) {
+      activeJob = null;
+      job.cleanupAbort();
+      if (phase === "searching" && transport) {
+        transport.postMessage("stop");
+        phase = "draining_stop";
+      }
+      job.reject(createAbortError());
+    }
+  };
+
+  return {
+    evaluatePosition(req: EvaluateRequest): Promise<PositionEvaluation> {
+      if (req.signal?.aborted) {
+        return Promise.reject(createAbortError());
+      }
+      let validator: Chess;
+      try {
+        validator = new Chess(req.fen);
+      } catch {
+        return Promise.reject(new Error("Posição FEN inválida para análise."));
+      }
+
+      const fenKey = normalizeFenKey(req.fen);
+      const turn = validator.turn();
+      const multiPv: 1 | 2 = req.multiPv ?? 2;
+
+      if (validator.isCheckmate()) {
+        const winner: Color = turn === "w" ? "b" : "w";
+        return Promise.resolve({
+          fenKey,
+          turn,
+          terminal: "checkmate",
+          winner,
+          bestMove: null,
+          cpWhite: null,
+          mateWhite: 0,
+          lines: [],
+        });
+      }
+
+      if (validator.isDraw()) {
+        return Promise.resolve({
+          fenKey,
+          turn,
+          terminal: "draw",
+          winner: null,
+          bestMove: null,
+          cpWhite: 0,
+          mateWhite: null,
+          lines: [],
+        });
+      }
+
+      const cached = cache.get(fenKey);
+      if (cached && cached.multiPv >= multiPv) {
+        return Promise.resolve(cached.evaluation);
+      }
+
+      return new Promise<PositionEvaluation>((resolve, reject) => {
+        const job: EvalJob = {
+          req,
+          fenKey,
+          turn,
+          multiPv,
+          linesByPv: new Map(),
+          resolve,
+          reject,
+          cleanupAbort: () => {},
+        };
+        if (req.signal) {
+          const onAbort = () => abortJob(job);
+          req.signal.addEventListener("abort", onAbort, { once: true });
+          job.cleanupAbort = () => req.signal?.removeEventListener("abort", onAbort);
+        }
+        queue.push(job);
+        pump();
+      });
+    },
+
+    clearCache() {
+      cache.clear();
+    },
+
+    dispose() {
+      while (queue.length > 0) {
+        const queued = queue.shift()!;
+        queued.cleanupAbort();
+        queued.reject(createAbortError());
+      }
+      if (activeJob) {
+        abortJob(activeJob);
+      }
+      teardownTransport();
+    },
+  };
+}

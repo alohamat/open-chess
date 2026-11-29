@@ -63,6 +63,7 @@ describe("useChessGame bot lifecycle (#10)", () => {
       mode: "bot",
       sideChoice: "w",
       difficulty: { mode: "elo", elo: 1700 },
+      coachMode: false,
     });
     expect(result.current.canPlayerMove).toBe(true);
     expect(result.current.canUndo).toBe(false);

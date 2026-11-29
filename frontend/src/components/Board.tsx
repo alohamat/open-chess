@@ -1,7 +1,9 @@
 import type { Move, Square } from "chess.js";
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { MoveClassification } from "../chess/review/types";
 import type { BoardCell, PendingPromotion, PromotionPiece } from "../chess/useChessGame";
 import { COLOR_NAME, PIECE_NAME, glyph } from "../chess/pieces";
+import ClassificationBadge from "./ClassificationBadge";
 import PromotionDialog from "./PromotionDialog";
 
 interface BoardProps {
@@ -17,6 +19,57 @@ interface BoardProps {
   onPromote: (piece: PromotionPiece) => void;
   onCancelPromotion: () => void;
   onIllegalMove?: () => void;
+  badgeOverlay?: { square: Square; classification: MoveClassification } | null;
+  bestMoveArrow?: { from: Square; to: Square } | null;
+}
+
+function squareBoardCoords(sq: Square, flipped: boolean): { col: number; row: number } {
+  const file = sq.charCodeAt(0) - 97;
+  const rank = Number(sq[1]);
+  return {
+    col: flipped ? 7 - file : file,
+    row: flipped ? rank - 1 : 8 - rank,
+  };
+}
+
+function buildArrowPolygonPoints(from: Square, to: Square, flipped: boolean): string | null {
+  if (from === to) return null;
+  const a = squareBoardCoords(from, flipped);
+  const b = squareBoardCoords(to, flipped);
+  const x1 = a.col + 0.5;
+  const y1 = a.row + 0.5;
+  const x2 = b.col + 0.5;
+  const y2 = b.row + 0.5;
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const len = Math.hypot(dx, dy);
+  if (len < 0.1) return null;
+
+  const ux = dx / len;
+  const uy = dy / len;
+  const px = -uy;
+  const py = ux;
+
+  const shaftHalf = 0.085;
+  const headHalf = 0.23;
+  const headLen = 0.34;
+  const startOffset = 0.16;
+
+  const sx = x1 + ux * startOffset;
+  const sy = y1 + uy * startOffset;
+  const bx = x2 - ux * headLen;
+  const by = y2 - uy * headLen;
+
+  const pts: [number, number][] = [
+    [sx + px * shaftHalf, sy + py * shaftHalf],
+    [bx + px * shaftHalf, by + py * shaftHalf],
+    [bx + px * headHalf, by + py * headHalf],
+    [x2, y2],
+    [bx - px * headHalf, by - py * headHalf],
+    [bx - px * shaftHalf, by - py * shaftHalf],
+    [sx - px * shaftHalf, sy - py * shaftHalf],
+  ];
+  return pts.map(([x, y]) => `${x.toFixed(3)},${y.toFixed(3)}`).join(" ");
 }
 
 interface DragState {
@@ -50,6 +103,8 @@ export default function Board({
   onPromote,
   onCancelPromotion,
   onIllegalMove,
+  badgeOverlay,
+  bestMoveArrow,
 }: BoardProps) {
   const [selected, setSelected] = useState<Square | null>(null);
   const [focusSq, setFocusSq] = useState<Square>("e2");
@@ -206,6 +261,10 @@ export default function Board({
 
   const rankOrder = flipped ? [...rows].reverse() : rows;
   const dragPiece = drag?.moved ? cellAt(drag.from).piece : null;
+  const arrowPoints = bestMoveArrow
+    ? buildArrowPolygonPoints(bestMoveArrow.from, bestMoveArrow.to, flipped)
+    : null;
+  const badgePos = badgeOverlay ? squareBoardCoords(badgeOverlay.square, flipped) : null;
 
   return (
     <div className="relative w-full">
@@ -213,7 +272,7 @@ export default function Board({
         ref={boardRef}
         role="grid"
         aria-label="Tabuleiro de xadrez"
-        className="board grid aspect-square w-full grid-cols-8 overflow-hidden rounded-sm border-4 border-line shadow-[0_6px_0_0_rgba(43,33,24,0.25)] select-none"
+        className="board relative grid aspect-square w-full grid-cols-8 overflow-hidden rounded-sm border-4 border-line shadow-[0_6px_0_0_rgba(43,33,24,0.25)] select-none"
         onPointerDown={handlePointerDown}
         onKeyDown={handleKeyDown}
       >
@@ -314,6 +373,46 @@ export default function Board({
             </div>
           );
         })}
+
+        {arrowPoints && bestMoveArrow && (
+          <svg
+            viewBox="0 0 8 8"
+            aria-hidden="true"
+            focusable="false"
+            data-testid="best-move-arrow"
+            data-from={bestMoveArrow.from}
+            data-to={bestMoveArrow.to}
+            className="pointer-events-none absolute inset-0 z-20 h-full w-full"
+          >
+            <polygon
+              points={arrowPoints}
+              fill="#2ea043"
+              fillOpacity="0.9"
+              stroke="#14291a"
+              strokeWidth="0.045"
+              strokeLinejoin="round"
+            />
+          </svg>
+        )}
+
+        {badgeOverlay && badgePos && (
+          <div
+            style={{
+              left: `${badgePos.col * 12.5}%`,
+              top: `${badgePos.row * 12.5}%`,
+              width: "12.5%",
+              height: "12.5%",
+            }}
+            className="pointer-events-none absolute z-30 flex items-start justify-end p-[4%]"
+          >
+            <ClassificationBadge
+              classification={badgeOverlay.classification}
+              size="board"
+              square={badgeOverlay.square}
+              testId="board-move-badge"
+            />
+          </div>
+        )}
       </div>
 
       {drag && dragPiece && (
