@@ -2,6 +2,7 @@ import { Chess, type Square } from "chess.js";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useSound } from "../audio/soundContext";
 import { resolveMoveSound } from "../audio/soundEvents";
+import { readAutoFlip2P } from "../chess/boardSettings";
 import { useCoachSettings } from "../chess/coachSettingsContext";
 import { COLOR_NAME } from "../chess/pieces";
 import { useGameReview } from "../chess/review/useGameReview";
@@ -18,6 +19,7 @@ import CoachCard from "../components/CoachCard";
 import EvaluationBar from "../components/EvaluationBar";
 import GameReviewPanel from "../components/GameReviewPanel";
 import MatchSetupPanel from "../components/MatchSetupPanel";
+import MaterialBar from "../components/MaterialBar";
 import { SoundOffIcon, SoundOnIcon } from "../layout/icons";
 
 const buttonClass =
@@ -102,6 +104,12 @@ export default function BoardPage({ gameOptions }: BoardPageProps) {
     engineFactory: gameOptions?.analysisEngineFactory,
     movetimeMs: gameOptions?.analysisMovetimeMs,
   });
+
+  const autoFlip2P = readAutoFlip2P();
+  const effectiveFlipped =
+    chess.config.mode === "local" && autoFlip2P && !review.reviewOpen && !chess.setupOpen
+      ? chess.turn === "b"
+      : chess.flipped;
 
   const [confirmingResign, setConfirmingResign] = useState(false);
   const disarmKey = `${chess.matchStarted}:${history.length}:${chess.setupOpen}:${status.kind}`;
@@ -338,25 +346,26 @@ export default function BoardPage({ gameOptions }: BoardPageProps) {
               <div className="lg:hidden">
                 <EvaluationBar
                   evaluation={activeEval}
-                  flipped={chess.flipped}
+                  flipped={effectiveFlipped}
                   orientation="horizontal"
                 />
               </div>
               <div className="hidden lg:flex">
                 <EvaluationBar
                   evaluation={activeEval}
-                  flipped={chess.flipped}
+                  flipped={effectiveFlipped}
                   orientation="vertical"
                 />
               </div>
             </>
           )}
 
-          <div className="min-w-0">
+          <div className="grid min-w-0 gap-1">
+            <MaterialBar rows={displayRows} color={effectiveFlipped ? "w" : "b"} />
             <Board
               rows={displayRows}
               turn={displayTurn}
-              flipped={chess.flipped}
+              flipped={effectiveFlipped}
               interactive={!review.reviewOpen && chess.canPlayerMove}
               lastMove={displayLastMove}
               kingInCheck={displayKingInCheck}
@@ -368,7 +377,19 @@ export default function BoardPage({ gameOptions }: BoardPageProps) {
               onIllegalMove={() => playSound("illegal")}
               badgeOverlay={badgeOverlay}
               bestMoveArrow={bestMoveArrow}
+              premoveColor={
+                review.reviewOpen || chess.setupOpen || over
+                  ? null
+                  : chess.config.mode === "bot"
+                    ? !chess.canPlayerMove
+                      ? chess.playerColor
+                      : null
+                    : chess.turn === "w"
+                      ? "b"
+                      : "w"
+              }
             />
+            <MaterialBar rows={displayRows} color={effectiveFlipped ? "b" : "w"} />
           </div>
         </div>
 

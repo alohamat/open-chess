@@ -1,5 +1,6 @@
 import { useId, useState } from "react";
 import { useSound } from "../audio/soundContext";
+import { readAutoFlip2P, writeAutoFlip2P } from "../chess/boardSettings";
 import {
   COACH_DELAY_PRESETS_MS,
   COACH_DELAY_STEP_MS,
@@ -21,6 +22,7 @@ export default function SettingsPage() {
   const { theme, setTheme } = useTheme();
   const { soundEnabled, toggleSound } = useSound();
   const { coachMoveDelayMs, setCoachMoveDelayMs } = useCoachSettings();
+  const [autoFlip2P, setAutoFlip2P] = useState(() => readAutoFlip2P());
   const [query, setQuery] = useState("");
   const searchId = useId();
   const coachDelayId = useId();
@@ -59,6 +61,38 @@ export default function SettingsPage() {
             )}
             <span className="sr-only">Efeitos sonoros, </span>
             <span>{soundEnabled ? "Ativado" : "Silenciado"}</span>
+          </button>
+        </div>
+      </section>
+
+      <section aria-labelledby="board-settings-title" className="mt-8">
+        <h2 id="board-settings-title" className="font-display text-xl font-bold">
+          Tabuleiro
+        </h2>
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-sm border-2 border-line bg-surface p-3 sm:p-4">
+          <div className="min-w-0 flex-1">
+            <p className="font-display text-lg font-bold">Virar tabuleiro no modo 2 jogadores</p>
+            <p className="text-sm text-ink-soft">
+              Gira o tabuleiro automaticamente a cada lance para o lado de quem joga.
+            </p>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={autoFlip2P}
+            onClick={() => {
+              const next = !autoFlip2P;
+              setAutoFlip2P(next);
+              writeAutoFlip2P(next);
+            }}
+            className={`inline-flex min-h-11 items-center gap-2 rounded-sm border-2 border-line px-3 py-1.5 text-sm font-semibold active:translate-y-px ${
+              autoFlip2P
+                ? "bg-accent text-accent-ink underline decoration-2 underline-offset-4 hover:opacity-95"
+                : "bg-paper text-ink hover:bg-surface-strong"
+            }`}
+          >
+            <span className="sr-only">Virar tabuleiro no modo 2 jogadores, </span>
+            <span>{autoFlip2P ? "Ativado" : "Desativado"}</span>
           </button>
         </div>
       </section>

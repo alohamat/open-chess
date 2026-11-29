@@ -22,6 +22,7 @@ interface BoardProps {
   onIllegalMove?: () => void;
   badgeOverlay?: { square: Square; classification: MoveClassification } | null;
   bestMoveArrow?: { from: Square; to: Square } | null;
+  premoveColor?: "w" | "b" | null;
 }
 
 function squareBoardCoords(sq: Square, flipped: boolean): { col: number; row: number } {
@@ -142,8 +143,11 @@ export default function Board({
   onIllegalMove,
   badgeOverlay,
   bestMoveArrow,
+  premoveColor = null,
 }: BoardProps) {
   const [selected, setSelected] = useState<Square | null>(null);
+  const [premoveSelected, setPremoveSelected] = useState<Square | null>(null);
+  const [premove, setPremove] = useState<{ from: Square; to: Square } | null>(null);
   const [focusSq, setFocusSq] = useState<Square>("e2");
   const [drag, setDrag] = useState<DragState | null>(null);
   const [rejected, setRejected] = useState<Square | null>(null);
@@ -243,6 +247,16 @@ export default function Board({
     [rows],
   );
 
+  useEffect(() => {
+    if (!premove || !interactive || pending) return;
+    const piece = cellAt(premove.from).piece;
+    if (!piece || piece.color !== turn) return;
+    const { from, to } = premove;
+    setPremove(null);
+    setPremoveSelected(null);
+    onMove(from, to);
+  }, [premove, interactive, pending, turn, cellAt, onMove]);
+
   const attempt = useCallback(
     (from: Square, to: Square) => {
       const ok = onMove(from, to);
@@ -279,6 +293,10 @@ export default function Board({
     const sq = btn.dataset.square as Square;
 
     if (e.button === 2) {
+      if (premove || premoveSelected) {
+        setPremove(null);
+        setPremoveSelected(null);
+      }
       const next = { from: sq, to: sq };
       rightDragRef.current = next;
       setRightDrag(next);
@@ -292,6 +310,35 @@ export default function Board({
     if (!piece && !isLegalTarget) {
       setMarkedSquares((prev) => (prev.size > 0 ? new Set() : prev));
       setDrawnArrows((prev) => (prev.length > 0 ? [] : prev));
+    }
+
+    const isPremovePiece = !!premoveColor && !!piece && piece.color === premoveColor;
+    if (premoveColor && !isLegalTarget && !(interactive && !!piece && piece.color === turn)) {
+      if (isPremovePiece) {
+        const rect = btn.getBoundingClientRect();
+        const next: DragState = {
+          from: sq,
+          startX: e.clientX,
+          startY: e.clientY,
+          x: e.clientX,
+          y: e.clientY,
+          moved: false,
+          wasSelected: premoveSelected === sq,
+          size: rect.width,
+        };
+        dragRef.current = next;
+        setDrag(next);
+        setPremoveSelected(sq);
+        return;
+      }
+      if (premoveSelected && premoveSelected !== sq) {
+        setPremove({ from: premoveSelected, to: sq });
+        setPremoveSelected(null);
+        return;
+      }
+      setPremove(null);
+      setPremoveSelected(null);
+      return;
     }
 
     if (!interactive) return;
@@ -344,6 +391,12 @@ export default function Board({
       }
       const to = squareFromPoint(e.clientX, e.clientY);
       if (to && to !== d.from) {
+        const draggedPiece = cellAt(d.from).piece;
+        if (premoveColor && draggedPiece?.color === premoveColor && (!interactive || draggedPiece.color !== turn)) {
+          setPremove({ from: d.from, to });
+          setPremoveSelected(null);
+          return;
+        }
         skipNextAnimationRef.current = true;
         if (!attempt(d.from, to)) {
           skipNextAnimationRef.current = false;
@@ -527,6 +580,19 @@ export default function Board({
                         <span
                           aria-hidden
                           className="absolute inset-0 bg-[#3f7d4a]/55 ring-4 ring-inset ring-[#1f4d2b]"
+                        />
+                      )}
+                      {(premove?.from === sq || premove?.to === sq) && (
+                        <span
+                          aria-hidden
+                          data-testid={`premove-square-${sq}`}
+                          className="absolute inset-0 bg-[#d94136]/55 ring-2 ring-inset ring-[#991b1b]"
+                        />
+                      )}
+                      {premoveSelected === sq && premove?.from !== sq && (
+                        <span
+                          aria-hidden
+                          className="absolute inset-0 bg-[#d94136]/35 ring-2 ring-inset ring-[#991b1b]"
                         />
                       )}
                       {markedSquares.has(sq) && (
