@@ -32,7 +32,8 @@
   input[type="radio"]:not(:disabled),
   input[type="checkbox"]:not(:disabled),
   input[type="range"]:not(:disabled),
-  [role="button"]:not([aria-disabled="true"]) {
+  [role="button"]:not([aria-disabled="true"]),
+  [role="switch"]:not(:disabled):not([aria-disabled="true"]) {
     cursor: pointer;
   }
   button:disabled,

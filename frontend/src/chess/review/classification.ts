@@ -146,6 +146,7 @@ export function classifyGameMove(params: {
     (mateAfter === null || mateAfter <= 0);
 
   let secondLineWinMover: number | null = null;
+  let secondLineHasForcedMate = false;
   if (evalBefore.lines.length >= 2) {
     const line2 = evalBefore.lines[1];
     const line2White = evalToWinPercentWhite({
@@ -155,7 +156,18 @@ export function classifyGameMove(params: {
       winner: null,
     });
     secondLineWinMover = winPercentForColor(line2White, mover);
+    if (line2.mateWhite !== null) {
+      const m2 = mover === "w" ? line2.mateWhite : -line2.mateWhite;
+      secondLineHasForcedMate = m2 > 0;
+    }
   }
+
+  const exclusiveForcedMateFound =
+    mateBefore !== null &&
+    mateBefore >= 2 &&
+    !secondLineHasForcedMate &&
+    mateAfter !== null &&
+    mateAfter > 0;
 
   const opponentJustErrored =
     !!prevReviewedPly &&
@@ -178,7 +190,7 @@ export function classifyGameMove(params: {
     (isEngineBest || winLoss <= 2.0) &&
     winAfterMover >= 35 &&
     secondLineWinMover !== null &&
-    winBeforeMover - secondLineWinMover >= 15
+    (winBeforeMover - secondLineWinMover >= 15 || exclusiveForcedMateFound)
   ) {
     classification = "great";
   } else if (isEngineBest || winLoss <= 1.2 || evalAfter.terminal === "checkmate") {

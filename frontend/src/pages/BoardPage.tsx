@@ -121,39 +121,47 @@ export default function BoardPage({ gameOptions }: BoardPageProps) {
     };
   }, [confirmingResign]);
 
+  const playPlyMoveSound = useCallback(
+    (ply: number) => {
+      if (ply < 1) return;
+      const move = history[ply - 1];
+      const afterFen = fens[ply];
+      if (!move || !afterFen) return;
+      const afterChess = new Chess(afterFen);
+      playSound(
+        resolveMoveSound({
+          move,
+          inCheck: afterChess.inCheck(),
+          gameOver: afterChess.isGameOver(),
+          mode: chess.config.mode,
+          playerColor: chess.playerColor,
+        }),
+      );
+    },
+    [chess.config.mode, chess.playerColor, fens, history, playSound],
+  );
+
+  const {
+    reviewOpen,
+    reviewPly,
+    reviewStatus,
+    setReviewPly,
+    exitReview,
+  } = review;
+
   const stepReviewTo = useCallback(
     (targetPly: number, playForwardSound: boolean) => {
       const clamped = Math.max(0, Math.min(history.length, targetPly));
-      if (playForwardSound && clamped > review.reviewPly && clamped >= 1) {
-        const move = history[clamped - 1];
-        const afterFen = fens[clamped];
-        if (move && afterFen) {
-          const afterChess = new Chess(afterFen);
-          playSound(
-            resolveMoveSound({
-              move,
-              inCheck: afterChess.inCheck(),
-              gameOver: afterChess.isGameOver(),
-              mode: chess.config.mode,
-              playerColor: chess.playerColor,
-            }),
-          );
-        }
+      if (playForwardSound && clamped > reviewPly && clamped >= 1) {
+        playPlyMoveSound(clamped);
       }
-      review.setReviewPly(clamped);
+      setReviewPly(clamped);
     },
-    [
-      chess.config.mode,
-      chess.playerColor,
-      fens,
-      history,
-      playSound,
-      review,
-    ],
+    [history.length, playPlyMoveSound, reviewPly, setReviewPly],
   );
 
   useEffect(() => {
-    if (!review.reviewOpen || review.reviewStatus !== "ready") return;
+    if (!reviewOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (
@@ -164,12 +172,18 @@ export default function BoardPage({ gameOptions }: BoardPageProps) {
       ) {
         return;
       }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        exitReview();
+        return;
+      }
+      if (reviewStatus !== "ready") return;
       if (e.key === "ArrowLeft") {
         e.preventDefault();
-        stepReviewTo(review.reviewPly - 1, false);
+        stepReviewTo(reviewPly - 1, false);
       } else if (e.key === "ArrowRight") {
         e.preventDefault();
-        stepReviewTo(review.reviewPly + 1, true);
+        stepReviewTo(reviewPly + 1, true);
       } else if (e.key === "Home") {
         e.preventDefault();
         stepReviewTo(0, false);
@@ -181,10 +195,11 @@ export default function BoardPage({ gameOptions }: BoardPageProps) {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
+    exitReview,
     history.length,
-    review.reviewOpen,
-    review.reviewPly,
-    review.reviewStatus,
+    reviewOpen,
+    reviewPly,
+    reviewStatus,
     stepReviewTo,
   ]);
 
@@ -309,7 +324,7 @@ export default function BoardPage({ gameOptions }: BoardPageProps) {
                   orientation="horizontal"
                 />
               </div>
-              <div className="hidden lg:block">
+              <div className="hidden lg:flex">
                 <EvaluationBar
                   evaluation={activeEval}
                   flipped={chess.flipped}
@@ -354,7 +369,11 @@ export default function BoardPage({ gameOptions }: BoardPageProps) {
               onSelectPly={(ply) => stepReviewTo(ply, ply > review.reviewPly)}
               onStepTo={stepReviewTo}
               onNextError={() => {
-                review.jumpToNextKeyError();
+                const prevPly = review.reviewPly;
+                const nextPly = review.jumpToNextKeyError();
+                if (nextPly !== null && nextPly > prevPly) {
+                  playPlyMoveSound(nextPly);
+                }
               }}
               onToggleBestArrow={() => review.setShowBestMoveArrow((v) => !v)}
               onFlipBoard={() => chess.setFlipped((f) => !f)}
@@ -394,7 +413,7 @@ export default function BoardPage({ gameOptions }: BoardPageProps) {
                   </button>
                 )}
 
-                {coachActive && !over && (
+                {coachActive && status.kind !== "resigned" && (
                   <CoachCard
                     latestPly={review.latestCoachPly}
                     canRetry={chess.canUndo}

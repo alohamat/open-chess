@@ -152,40 +152,55 @@ describe("Game Review & Coach Bot UI (#14, #15, #17)", () => {
     expect(screen.getByTestId("best-move-arrow")).toBeInTheDocument();
     expect(screen.getByText(/dama pendurada em h5/i)).toBeInTheDocument();
 
-    // Navigate to start (|<), then step forward (>) and verify sound plays!
-    synth.played.length = 0;
-    await user.click(screen.getByRole("button", { name: /Início da partida/i }));
-    expect(screen.queryByTestId("board-move-badge")).not.toBeInTheDocument();
+    // Spy on scrollIntoView to verify active move auto-scrolls in GameReviewPanel (Spec §6.5)
+    const scrollCalls: ScrollIntoViewOptions[] = [];
+    const origScroll = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = function (arg?: boolean | ScrollIntoViewOptions) {
+      scrollCalls.push(typeof arg === "object" && arg !== null ? arg : {});
+    };
 
-    await user.click(screen.getByRole("button", { name: /Próximo lance/i }));
-    expect(screen.getByTestId("board-move-badge")).toHaveAttribute("data-square", "e4");
-    expect(synth.played).toContain("move-self");
+    try {
+      // Navigate to start (|<), then step forward (>) and verify sound plays + active move scrolls into view!
+      synth.played.length = 0;
+      await user.click(screen.getByRole("button", { name: /Início da partida/i }));
+      expect(screen.queryByTestId("board-move-badge")).not.toBeInTheDocument();
 
-    // Keyboard ArrowRight advances to ply 2 (e5)
-    await user.keyboard("{ArrowRight}");
-    expect(screen.getByTestId("board-move-badge")).toHaveAttribute("data-square", "e5");
+      scrollCalls.length = 0;
+      await user.click(screen.getByRole("button", { name: /Próximo lance/i }));
+      expect(screen.getByTestId("board-move-badge")).toHaveAttribute("data-square", "e4");
+      expect(synth.played).toContain("move-self");
+      expect(scrollCalls.length).toBeGreaterThan(0);
 
-    // "Próximo erro" jumps directly to ply 5 (h5 blunder)
-    await user.click(screen.getByRole("button", { name: /Próximo erro/i }));
-    expect(screen.getByTestId("board-move-badge")).toHaveAttribute("data-square", "h5");
+      // Keyboard ArrowRight advances to ply 2 (e5)
+      await user.keyboard("{ArrowRight}");
+      expect(screen.getByTestId("board-move-badge")).toHaveAttribute("data-square", "e5");
 
-    // Flipping board mirrors arrow polygon coordinates cleanly (Review Focus #4)
-    const arrowBeforeFlip = screen
-      .getByTestId("best-move-arrow")
-      .querySelector("polygon")
-      ?.getAttribute("points");
-    await user.click(screen.getByRole("button", { name: /Virar tabuleiro/i }));
-    const arrowAfterFlip = screen
-      .getByTestId("best-move-arrow")
-      .querySelector("polygon")
-      ?.getAttribute("points");
-    expect(arrowBeforeFlip).toBeTruthy();
-    expect(arrowAfterFlip).not.toBe(arrowBeforeFlip);
+      // "Próximo erro" jumps forward to ply 5 (h5 blunder) AND plays move sound
+      synth.played.length = 0;
+      await user.click(screen.getByRole("button", { name: /Próximo erro/i }));
+      expect(screen.getByTestId("board-move-badge")).toHaveAttribute("data-square", "h5");
+      expect(synth.played).toContain("move-self");
 
-    // Exit review returns to post-game view
-    await user.click(screen.getByRole("button", { name: /Sair da revisão/i }));
-    expect(screen.queryByRole("heading", { name: /Revisão da partida/i })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Revisar partida/i })).toBeInTheDocument();
+      // Flipping board mirrors arrow polygon coordinates cleanly (Review Focus #4)
+      const arrowBeforeFlip = screen
+        .getByTestId("best-move-arrow")
+        .querySelector("polygon")
+        ?.getAttribute("points");
+      await user.click(screen.getByRole("button", { name: /Virar tabuleiro/i }));
+      const arrowAfterFlip = screen
+        .getByTestId("best-move-arrow")
+        .querySelector("polygon")
+        ?.getAttribute("points");
+      expect(arrowBeforeFlip).toBeTruthy();
+      expect(arrowAfterFlip).not.toBe(arrowBeforeFlip);
+
+      // Escape key exits review and returns to post-game view (R-26 / R-32)
+      await user.keyboard("{Escape}");
+      expect(screen.queryByRole("heading", { name: /Revisão da partida/i })).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /Revisar partida/i })).toBeInTheDocument();
+    } finally {
+      HTMLElement.prototype.scrollIntoView = origScroll;
+    }
   });
 
   it("supports live Bot treinador mode with real-time badges, coaching phrases, best-move arrow toggle, and Tentar outro lance", async () => {
@@ -264,5 +279,147 @@ describe("Game Review & Coach Bot UI (#14, #15, #17)", () => {
       expect(within(coachRegion).getByText("Melhor")).toBeInTheDocument();
       expect(within(coachRegion).getByText("Melhor lance da posição.")).toBeInTheDocument();
     });
+  });
+
+  it("exercises Anterior, Fim, Mostrar/Ocultar seta, move-list jump, Cancelar revisão, error recovery, and Nova partida", async () => {
+    const user = userEvent.setup();
+    let shouldFailOnce = true;
+    let delayMs = 60;
+    const baseAnalysis = new UiAnalysisEngine();
+
+    const controlledAnalysis: AnalysisEngine = {
+      evaluatePosition(req: EvaluateRequest): Promise<PositionEvaluation> {
+        if (shouldFailOnce) {
+          shouldFailOnce = false;
+          return Promise.reject(new Error("Falha simulada no Stockfish."));
+        }
+        return new Promise((resolve, reject) => {
+          const t = setTimeout(() => {
+            baseAnalysis.evaluatePosition(req).then(resolve, reject);
+          }, delayMs);
+          req.signal?.addEventListener(
+            "abort",
+            () => {
+              clearTimeout(t);
+              const err = new Error("Análise cancelada.");
+              err.name = "AbortError";
+              reject(err);
+            },
+            { once: true },
+          );
+        });
+      },
+      clearCache() {},
+      dispose() {},
+    };
+
+    const sim = new Chess();
+    baseAnalysis.setScore(sim.fen(), 25, { from: "e2", to: "e4" });
+    sim.move("e4");
+    baseAnalysis.setScore(sim.fen(), 25, { from: "e7", to: "e5" });
+    sim.move("e5");
+    baseAnalysis.setScore(sim.fen(), 45, { from: "g1", to: "f3" });
+    sim.move("h3");
+
+    render(
+      <BoardPage
+        gameOptions={{
+          analysisEngineFactory: () => controlledAnalysis,
+          analysisMovetimeMs: 5,
+          minBotMoveMs: 0,
+        }}
+      />,
+    );
+
+    await user.click(screen.getByRole("radio", { name: /2 jogadores/i }));
+    await user.click(screen.getByRole("button", { name: /Iniciar partida/i }));
+    clickMove("e2", "e4");
+    clickMove("e7", "e5");
+    clickMove("h2", "h3");
+
+    await user.click(screen.getByRole("button", { name: "Desistir" }));
+    await user.click(screen.getByRole("button", { name: /Confirmar desistência\?/i }));
+
+    await user.click(screen.getByRole("button", { name: /Revisar partida/i }));
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent(/Falha simulada no Stockfish/i);
+    });
+
+    await user.click(screen.getByRole("button", { name: /Tentar novamente/i }));
+    const cancelBtn = await screen.findByRole("button", { name: /Cancelar revisão/i });
+    await user.click(cancelBtn);
+    expect(screen.queryByRole("heading", { name: /Revisão da partida/i })).not.toBeInTheDocument();
+
+    delayMs = 0;
+    await user.click(screen.getByRole("button", { name: /Revisar partida/i }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /Lance anterior/i })).toBeInTheDocument();
+    });
+
+    expect(screen.getByTestId("best-move-arrow")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /Ocultar seta/i }));
+    expect(screen.queryByTestId("best-move-arrow")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /Mostrar seta/i }));
+    expect(screen.getByTestId("best-move-arrow")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /Lance anterior/i }));
+    expect(screen.getByTestId("board-move-badge")).toHaveAttribute("data-square", "e5");
+
+    const e4Btn = screen.getByRole("button", { name: /e4$/i });
+    await user.click(e4Btn);
+    expect(e4Btn).toHaveAttribute("aria-current", "step");
+    expect(screen.getByTestId("board-move-badge")).toHaveAttribute("data-square", "e4");
+
+    await user.click(screen.getByRole("button", { name: /Fim da partida/i }));
+    expect(screen.getByTestId("board-move-badge")).toHaveAttribute("data-square", "h3");
+
+    await user.click(screen.getByRole("button", { name: /Nova partida/i }));
+    expect(screen.getByRole("heading", { name: /Configurar partida/i })).toBeInTheDocument();
+  });
+
+  it("keeps CoachCard visible with Tentar outro lance when player blunders into checkmate against Coach Bot", async () => {
+    const user = userEvent.setup();
+    const analysis = new UiAnalysisEngine();
+    const bot = new QueueBotEngine();
+    bot.moves = [
+      { from: "e7", to: "e5" },
+      { from: "d8", to: "h4" },
+    ];
+
+    const sim = new Chess();
+    analysis.setScore(sim.fen(), 20, { from: "e2", to: "e4" });
+    sim.move("f3");
+    analysis.setScore(sim.fen(), -50, { from: "e7", to: "e5" });
+    sim.move("e5");
+    analysis.setScore(sim.fen(), -40, { from: "e2", to: "e4" });
+    sim.move("g4");
+    analysis.setScore(sim.fen(), -1500, { from: "d8", to: "h4" });
+
+    render(
+      <BoardPage
+        gameOptions={{
+          engineFactory: () => bot,
+          analysisEngineFactory: () => analysis,
+          analysisMovetimeMs: 5,
+          minBotMoveMs: 0,
+        }}
+      />,
+    );
+
+    await user.click(screen.getByRole("switch", { name: /Jogar contra o bot treinador/i }));
+    await user.click(screen.getByRole("button", { name: /Iniciar partida/i }));
+
+    clickMove("f2", "f3");
+    await waitFor(() => expect(screen.getByText("e5")).toBeInTheDocument());
+
+    clickMove("g2", "g4");
+    await waitFor(() => {
+      expect(screen.getByRole("status")).toHaveTextContent(/Xeque-mate/i);
+      const coachRegion = screen.getByRole("region", { name: /Treinador/i });
+      expect(within(coachRegion).getByRole("button", { name: /Tentar outro lance/i })).toBeEnabled();
+    });
+
+    await user.click(screen.getByRole("button", { name: /Tentar outro lance/i }));
+    expect(screen.getByRole("status")).toHaveTextContent(/Vez das brancas/i);
   });
 });
