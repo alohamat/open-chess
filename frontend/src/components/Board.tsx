@@ -41,6 +41,47 @@ function buildArrowPolygonPoints(from: Square, to: Square, flipped: boolean): st
   const y1 = a.row + 0.5;
   const x2 = b.col + 0.5;
   const y2 = b.row + 0.5;
+  const dc = b.col - a.col;
+  const dr = b.row - a.row;
+
+  const shaftHalf = 0.085;
+  const headHalf = 0.23;
+  const headLen = 0.34;
+  const startOffset = 0.16;
+
+  // Knight L-shape arrow: 2 squares along the longer axis, then 90° turn for 1 square.
+  if ((Math.abs(dc) === 1 && Math.abs(dr) === 2) || (Math.abs(dc) === 2 && Math.abs(dr) === 1)) {
+    const horizFirst = Math.abs(dc) === 2;
+    const cx = horizFirst ? x2 : x1;
+    const cy = horizFirst ? y1 : y2;
+    const u1x = horizFirst ? Math.sign(dc) : 0;
+    const u1y = horizFirst ? 0 : Math.sign(dr);
+    const u2x = horizFirst ? 0 : Math.sign(dc);
+    const u2y = horizFirst ? Math.sign(dr) : 0;
+    const p1x = -u1y;
+    const p1y = u1x;
+    const p2x = -u2y;
+    const p2y = u2x;
+
+    const sx = x1 + u1x * startOffset;
+    const sy = y1 + u1y * startOffset;
+    const bx = x2 - u2x * headLen;
+    const by = y2 - u2y * headLen;
+
+    const pts: [number, number][] = [
+      [sx + p1x * shaftHalf, sy + p1y * shaftHalf],
+      [cx + (p1x + p2x) * shaftHalf, cy + (p1y + p2y) * shaftHalf],
+      [bx + p2x * shaftHalf, by + p2y * shaftHalf],
+      [bx + p2x * headHalf, by + p2y * headHalf],
+      [x2, y2],
+      [bx - p2x * headHalf, by - p2y * headHalf],
+      [bx - p2x * shaftHalf, by - p2y * shaftHalf],
+      [cx - (p1x + p2x) * shaftHalf, cy - (p1y + p2y) * shaftHalf],
+      [sx - p1x * shaftHalf, sy - p1y * shaftHalf],
+    ];
+    return pts.map(([x, y]) => `${x.toFixed(3)},${y.toFixed(3)}`).join(" ");
+  }
+
   const dx = x2 - x1;
   const dy = y2 - y1;
   const len = Math.hypot(dx, dy);
@@ -50,11 +91,6 @@ function buildArrowPolygonPoints(from: Square, to: Square, flipped: boolean): st
   const uy = dy / len;
   const px = -uy;
   const py = ux;
-
-  const shaftHalf = 0.085;
-  const headHalf = 0.23;
-  const headLen = 0.34;
-  const startOffset = 0.16;
 
   const sx = x1 + ux * startOffset;
   const sy = y1 + uy * startOffset;
@@ -115,8 +151,12 @@ export default function Board({
     offsets: Map<Square, { dx: number; dy: number }>;
     active: boolean;
   } | null>(null);
+  const [markedSquares, setMarkedSquares] = useState<Set<Square>>(() => new Set());
+  const [drawnArrows, setDrawnArrows] = useState<{ from: Square; to: Square }[]>([]);
+  const [rightDrag, setRightDrag] = useState<{ from: Square; to: Square } | null>(null);
   const boardRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<DragState | null>(null);
+  const rightDragRef = useRef<{ from: Square; to: Square } | null>(null);
   const skipNextAnimationRef = useRef(false);
   const prevLastMoveRef = useRef<Move | null>(null);
 
@@ -131,6 +171,8 @@ export default function Board({
   if (seenKey !== positionKey) {
     setSeenKey(positionKey);
     setSelected(null);
+    setMarkedSquares(new Set());
+    setDrawnArrows([]);
   }
 
   useEffect(() => {
@@ -231,14 +273,31 @@ export default function Board({
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!interactive || pending || e.button !== 0) return;
+    if (pending) return;
     const btn = (e.target as HTMLElement).closest<HTMLElement>("[data-square]");
     if (!btn) return;
     const sq = btn.dataset.square as Square;
-    setFocusSq(sq);
+
+    if (e.button === 2) {
+      const next = { from: sq, to: sq };
+      rightDragRef.current = next;
+      setRightDrag(next);
+      return;
+    }
+
+    if (e.button !== 0) return;
+
     const piece = cellAt(sq).piece;
+    const isLegalTarget = selected && selected !== sq && targetMap.has(sq);
+    if (!piece && !isLegalTarget) {
+      setMarkedSquares((prev) => (prev.size > 0 ? new Set() : prev));
+      setDrawnArrows((prev) => (prev.length > 0 ? [] : prev));
+    }
+
+    if (!interactive) return;
+    setFocusSq(sq);
     const own = !!piece && piece.color === turn;
-    if (selected && selected !== sq && targetMap.has(sq)) {
+    if (isLegalTarget) {
       attempt(selected, sq);
       e.preventDefault();
       return;
@@ -305,6 +364,55 @@ export default function Board({
     };
   }, [drag !== null, attempt]); // eslint-disable-line
 
+  useEffect(() => {
+    if (!rightDrag) return;
+    const onMoveEvt = (e: PointerEvent) => {
+      const rd = rightDragRef.current;
+      if (!rd) return;
+      const sq = squareFromPoint(e.clientX, e.clientY);
+      if (sq && sq !== rd.to) {
+        const next = { from: rd.from, to: sq };
+        rightDragRef.current = next;
+        setRightDrag(next);
+      }
+    };
+    const finish = (e: PointerEvent) => {
+      const rd = rightDragRef.current;
+      rightDragRef.current = null;
+      setRightDrag(null);
+      if (!rd) return;
+      const to = squareFromPoint(e.clientX, e.clientY) ?? rd.to;
+      if (to === rd.from) {
+        setMarkedSquares((prev) => {
+          const next = new Set(prev);
+          if (next.has(rd.from)) next.delete(rd.from);
+          else next.add(rd.from);
+          return next;
+        });
+      } else {
+        setDrawnArrows((prev) => {
+          const idx = prev.findIndex((a) => a.from === rd.from && a.to === to);
+          if (idx >= 0) {
+            return [...prev.slice(0, idx), ...prev.slice(idx + 1)];
+          }
+          return [...prev, { from: rd.from, to }];
+        });
+      }
+    };
+    const cancel = () => {
+      rightDragRef.current = null;
+      setRightDrag(null);
+    };
+    window.addEventListener("pointermove", onMoveEvt);
+    window.addEventListener("pointerup", finish);
+    window.addEventListener("pointercancel", cancel);
+    return () => {
+      window.removeEventListener("pointermove", onMoveEvt);
+      window.removeEventListener("pointerup", finish);
+      window.removeEventListener("pointercancel", cancel);
+    };
+  }, [rightDrag !== null]); // eslint-disable-line
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     const deltas: Record<string, [number, number]> = {
       ArrowLeft: [-1, 0],
@@ -344,6 +452,7 @@ export default function Board({
         aria-label="Tabuleiro de xadrez"
         className="board relative grid h-full w-full grid-cols-8 overflow-hidden rounded-sm border-4 border-line shadow-[0_6px_0_0_rgba(43,33,24,0.25)] select-none"
         onPointerDown={handlePointerDown}
+        onContextMenu={(e) => e.preventDefault()}
         onKeyDown={handleKeyDown}
       >
         {rankOrder.map((row, ri) => {
@@ -420,6 +529,13 @@ export default function Board({
                           className="absolute inset-0 bg-[#3f7d4a]/55 ring-4 ring-inset ring-[#1f4d2b]"
                         />
                       )}
+                      {markedSquares.has(sq) && (
+                        <span
+                          aria-hidden
+                          data-testid={`marked-square-${sq}`}
+                          className="absolute inset-0 bg-[#e04838]/65"
+                        />
+                      )}
                       {target && !isCapture && (
                         <span
                           aria-hidden
@@ -479,6 +595,46 @@ export default function Board({
             </div>
           );
         })}
+
+        {(drawnArrows.length > 0 || (rightDrag && rightDrag.from !== rightDrag.to)) && (
+          <svg
+            viewBox="0 0 8 8"
+            aria-hidden="true"
+            focusable="false"
+            data-testid="drawn-arrows"
+            className="pointer-events-none absolute inset-0 z-20 h-full w-full"
+          >
+            {drawnArrows.map((arrow) => {
+              const pts = buildArrowPolygonPoints(arrow.from, arrow.to, flipped);
+              if (!pts) return null;
+              return (
+                <polygon
+                  key={`${arrow.from}-${arrow.to}`}
+                  points={pts}
+                  fill="#f59e0b"
+                  fillOpacity="0.82"
+                  stroke="#451a03"
+                  strokeWidth="0.035"
+                  strokeLinejoin="round"
+                />
+              );
+            })}
+            {rightDrag && rightDrag.from !== rightDrag.to && (() => {
+              const pts = buildArrowPolygonPoints(rightDrag.from, rightDrag.to, flipped);
+              if (!pts) return null;
+              return (
+                <polygon
+                  points={pts}
+                  fill="#f59e0b"
+                  fillOpacity="0.55"
+                  stroke="#451a03"
+                  strokeWidth="0.035"
+                  strokeLinejoin="round"
+                />
+              );
+            })()}
+          </svg>
+        )}
 
         {arrowPoints && bestMoveArrow && (
           <svg
