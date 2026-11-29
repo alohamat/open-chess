@@ -1,9 +1,12 @@
 ﻿import { useId, useState } from "react";
+import { useSound } from "../audio/soundContext";
+import { SoundOffIcon, SoundOnIcon } from "../layout/icons";
 import { THEMES, searchThemes } from "../theme/themes";
 import { useTheme } from "../theme/ThemeProvider";
 
 export default function SettingsPage() {
   const { theme, setTheme } = useTheme();
+  const { soundEnabled, toggleSound } = useSound();
   const [query, setQuery] = useState("");
   const searchId = useId();
   const results = searchThemes(query);
@@ -12,7 +15,40 @@ export default function SettingsPage() {
     <div className="mx-auto w-full max-w-3xl px-3 py-4 sm:px-6 sm:py-8">
       <h1 className="font-display text-2xl font-bold sm:text-3xl">Configurações</h1>
 
-      <section aria-labelledby="theme-title" className="mt-6">
+      <section aria-labelledby="sound-title" className="mt-6">
+        <h2 id="sound-title" className="font-display text-xl font-bold">
+          Som
+        </h2>
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-sm border-2 border-line bg-surface p-3 sm:p-4">
+          <div className="min-w-0 flex-1">
+            <p className="font-display text-lg font-bold">Efeitos sonoros</p>
+            <p className="text-sm text-ink-soft">
+              Toques de madeira ao iniciar partida, mover peças, capturar, dar xeque e encerrar.
+            </p>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={soundEnabled}
+            aria-label="Efeitos sonoros"
+            onClick={toggleSound}
+            className={`inline-flex min-h-11 items-center gap-2 rounded-sm border-2 border-line px-3 py-1.5 text-sm font-semibold active:translate-y-px ${
+              soundEnabled
+                ? "bg-accent text-accent-ink underline decoration-2 underline-offset-4 hover:opacity-95"
+                : "bg-paper text-ink hover:bg-surface-strong"
+            }`}
+          >
+            {soundEnabled ? (
+              <SoundOnIcon className="size-5 shrink-0" />
+            ) : (
+              <SoundOffIcon className="size-5 shrink-0" />
+            )}
+            <span>{soundEnabled ? "Ativado" : "Silenciado"}</span>
+          </button>
+        </div>
+      </section>
+
+      <section aria-labelledby="theme-title" className="mt-8">
         <h2 id="theme-title" className="font-display text-xl font-bold">
           Tema
         </h2>
