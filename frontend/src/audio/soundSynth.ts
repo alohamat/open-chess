@@ -31,8 +31,12 @@ export function createSoundSynthesizer(
       }
     }
     if (!ctx) return null;
-    if (ctx.state === "suspended") {
-      void ctx.resume().catch(() => {});
+    if (ctx.state === "suspended" || (ctx.state as string) === "interrupted") {
+      try {
+        void ctx.resume().catch(() => {});
+      } catch {
+        return null;
+      }
     }
     return ctx;
   };
@@ -117,9 +121,9 @@ export function createSoundSynthesizer(
 
   return {
     play(cue: SoundCue) {
-      const ac = ensureContext();
-      if (!ac) return;
       try {
+        const ac = ensureContext();
+        if (!ac) return;
         const now = ac.currentTime;
         switch (cue) {
           case "game-start":
@@ -171,7 +175,11 @@ export function createSoundSynthesizer(
       disposed = true;
       noiseBuffer = null;
       if (ctx) {
-        void ctx.close().catch(() => {});
+        try {
+          void ctx.close().catch(() => {});
+        } catch {
+          /* ignore close failures */
+        }
         ctx = null;
       }
     },

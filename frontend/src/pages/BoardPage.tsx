@@ -89,12 +89,11 @@ export default function BoardPage({ gameOptions }: BoardPageProps) {
           type="button"
           role="switch"
           aria-checked={soundEnabled}
-          aria-label="Efeitos sonoros"
           onClick={toggleSound}
           className={`inline-flex min-h-11 items-center gap-2 rounded-sm border-2 border-line px-3 py-1.5 text-sm font-semibold active:translate-y-px ${
             soundEnabled
               ? "bg-surface text-ink hover:bg-surface-strong"
-              : "bg-paper text-ink-soft hover:bg-surface"
+              : "bg-paper text-ink hover:bg-surface-strong"
           }`}
         >
           {soundEnabled ? (
@@ -102,6 +101,7 @@ export default function BoardPage({ gameOptions }: BoardPageProps) {
           ) : (
             <SoundOffIcon className="size-5 shrink-0" />
           )}
+          <span className="sr-only">Efeitos sonoros, </span>
           <span>{soundEnabled ? "Som: ligado" : "Som: mudo"}</span>
         </button>
       </header>

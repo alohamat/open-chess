@@ -179,7 +179,7 @@ describe("SoundProvider, SettingsPage & BoardPage sound integration (#16)", () =
     await user.click(screen.getByRole("button", { name: /Iniciar partida/i }));
     synth.played.length = 0;
 
-    // March a-pawn to promotion: a4, b5, axb5, a6, bxa6, c6, axb7, c5, bxa8=N
+    // March a-pawn to promotion: a4, b5, axb5, a6, bxa6, h6, a7, h5, axb8=N
     const play = (from: string, to: string) => {
       fireEvent.click(screen.getByRole("button", { name: new RegExp(`^${from},`, "i") }), { detail: 0 });
       fireEvent.click(screen.getByRole("button", { name: new RegExp(`^${to},`, "i") }), { detail: 0 });
@@ -203,5 +203,52 @@ describe("SoundProvider, SettingsPage & BoardPage sound integration (#16)", () =
     // Choose Knight on b8 (captures knight on b8 without giving check to e8) -> "promote"
     await user.click(screen.getByRole("button", { name: /^cavalo$/i }));
     expect(synth.played[synth.played.length - 1]).toBe("promote");
+  });
+
+  it("includes visible label text in accessible switch names (WCAG 2.5.3), honors stored 'off', and keeps undo/new-game after checkmate silent", async () => {
+    const user = userEvent.setup();
+    localStorage.setItem(SOUND_STORAGE_KEY, "off");
+    const synth = new FakeSynth();
+
+    render(
+      <SoundProvider synth={synth}>
+        <BoardPage gameOptions={{ minBotMoveMs: 0 }} />
+      </SoundProvider>,
+    );
+
+    const headerSwitch = screen.getByRole("switch", { name: /Som: mudo/i });
+    expect(headerSwitch).toHaveAttribute("aria-checked", "false");
+
+    // Re-enable sound via header switch -> plays confirmation move-self and updates visible accessible name
+    await user.click(headerSwitch);
+    expect(screen.getByRole("switch", { name: /Som: ligado/i })).toHaveAttribute("aria-checked", "true");
+    expect(synth.played).toEqual(["move-self"]);
+
+    await user.click(screen.getByRole("radio", { name: /2 jogadores/i }));
+    await user.click(screen.getByRole("button", { name: /Iniciar partida/i }));
+    synth.played.length = 0;
+
+    // Fool's mate: 1. f3 e5 2. g4 Qh4#
+    const play = (from: string, to: string) => {
+      fireEvent.click(screen.getByRole("button", { name: new RegExp(`^${from},`, "i") }), { detail: 0 });
+      fireEvent.click(screen.getByRole("button", { name: new RegExp(`^${to},`, "i") }), { detail: 0 });
+    };
+    play("f2", "f3");
+    play("e7", "e5");
+    play("g2", "g4");
+    play("d8", "h4");
+
+    expect(synth.played).toEqual(["move-self", "move-opponent", "move-self", "game-end"]);
+
+    // Undo from checkmate must NOT re-emit game-end or move sounds
+    await user.click(screen.getByRole("button", { name: "Desfazer" }));
+    expect(synth.played).toEqual(["move-self", "move-opponent", "move-self", "game-end"]);
+
+    // Re-deliver checkmate, then Nova partida -> stays silent
+    play("d8", "h4");
+    expect(synth.played[synth.played.length - 1]).toBe("game-end");
+    const lenAfterMate = synth.played.length;
+    await user.click(screen.getByRole("button", { name: "Nova partida" }));
+    expect(synth.played).toHaveLength(lenAfterMate);
   });
 });

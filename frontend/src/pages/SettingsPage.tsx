@@ -30,7 +30,6 @@ export default function SettingsPage() {
             type="button"
             role="switch"
             aria-checked={soundEnabled}
-            aria-label="Efeitos sonoros"
             onClick={toggleSound}
             className={`inline-flex min-h-11 items-center gap-2 rounded-sm border-2 border-line px-3 py-1.5 text-sm font-semibold active:translate-y-px ${
               soundEnabled
@@ -43,6 +42,7 @@ export default function SettingsPage() {
             ) : (
               <SoundOffIcon className="size-5 shrink-0" />
             )}
+            <span className="sr-only">Efeitos sonoros, </span>
             <span>{soundEnabled ? "Ativado" : "Silenciado"}</span>
           </button>
         </div>

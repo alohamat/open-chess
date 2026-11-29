@@ -72,7 +72,7 @@ export function SoundOnIcon(props: IconProps) {
 export function SoundOffIcon(props: IconProps) {
   return (
     <svg {...base(props)}>
-      <path d="M4 9.5h3.6L12.5 5v14l-4.9-4.5H4a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1Z" fill="currentColor" opacity="0.65" />
+      <path d="M4 9.5h3.6L12.5 5v14l-4.9-4.5H4a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1Z" fill="currentColor" />
       <path
         d="m16 9 5 6m0-6-5 6"
         fill="none"
