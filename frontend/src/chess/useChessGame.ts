@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { resolveMoveSound, type SoundCue } from "../audio/soundEvents";
 import { createStockfishEngine } from "./bot/stockfishEngine";
 import { DEFAULT_BOT_ELO, type BotDifficulty, type BotEngine, type UciMove } from "./bot/types";
+import type { AnalysisEngine } from "./review/types";
 
 export type PromotionPiece = "q" | "r" | "b" | "n";
 export type MatchMode = "local" | "bot";
@@ -29,11 +30,14 @@ export interface MatchConfig {
   mode: MatchMode;
   sideChoice: SideChoice;
   difficulty: BotDifficulty;
+  coachMode: boolean;
 }
 
 export interface UseChessGameOptions {
   engineFactory?: () => BotEngine;
+  analysisEngineFactory?: () => AnalysisEngine;
   minBotMoveMs?: number;
+  analysisMovetimeMs?: number;
   randomColor?: () => Color;
   onSound?: (cue: SoundCue) => void;
 }
@@ -42,6 +46,7 @@ const DEFAULT_CONFIG: MatchConfig = {
   mode: "bot",
   sideChoice: "w",
   difficulty: { mode: "elo", elo: DEFAULT_BOT_ELO },
+  coachMode: false,
 };
 
 function describeDraw(game: Chess): string {
@@ -298,6 +303,8 @@ export function useChessGame(options?: UseChessGameOptions) {
       })),
     );
     const history = g.history({ verbose: true });
+    const fens =
+      history.length === 0 ? [g.fen()] : [history[0].before, ...history.map((m) => m.after)];
     const status: GameStatus =
       resignedWinner !== null
         ? { kind: "resigned", winner: resignedWinner }
@@ -317,6 +324,7 @@ export function useChessGame(options?: UseChessGameOptions) {
     return {
       rows,
       history,
+      fens,
       status,
       turn: g.turn(),
       kingInCheck,
