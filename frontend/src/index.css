@@ -4,10 +4,17 @@
   --color-paper: #f4eee3;
   --color-ink: #2b2118;
   --color-ink-soft: #5c4d3f;
+  --color-surface: #ecd9b3;
+  --color-surface-strong: #dcc08c;
+  --color-line: #2b2118;
+  --color-coord: #6b4a2e;
   --color-sq-light: #ecd9b3;
   --color-sq-dark: #a47650;
   --color-accent: #7a3b1e;
   --color-accent-ink: #fffaf0;
+  --color-icon-play: #23824a;
+  --color-icon-settings: #b86a0c;
+  --color-icon-profile: #2a74b8;
   --font-display: Georgia, "Times New Roman", serif;
 }
 
@@ -60,4 +67,57 @@
   0%, 100% { transform: translateX(0); }
   25% { transform: translateX(-4px); }
   75% { transform: translateX(4px); }
+}
+
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --color-paper: #16130f;
+  --color-ink: #efe6d6;
+  --color-ink-soft: #b8a891;
+  --color-surface: #26201a;
+  --color-surface-strong: #38302a;
+  --color-line: #9a8870;
+  --color-coord: #3d2f22;
+  --color-sq-light: #b9a98f;
+  --color-sq-dark: #5f4c3a;
+  --color-accent: #e0a458;
+  --color-accent-ink: #1a120a;
+  --color-icon-play: #4fbf7f;
+  --color-icon-settings: #f0a640;
+  --color-icon-profile: #5ba8e8;
+}
+[data-theme="dark"] .piece-b {
+  color: #120c07;
+  text-shadow: 0 0 1px #f3e9d8, 0 0 2px #f3e9d8, 0 1px 0 #f3e9d8, 0 -1px 0 #f3e9d8, 1px 0 0 #f3e9d8, -1px 0 0 #f3e9d8;
+}
+
+[data-theme="glass"] {
+  color-scheme: dark;
+  --color-paper: #12302c;
+  --color-ink: #eef6f3;
+  --color-ink-soft: #b9d3cb;
+  --color-surface: rgb(255 255 255 / 0.12);
+  --color-surface-strong: rgb(255 255 255 / 0.22);
+  --color-line: rgb(238 246 243 / 0.6);
+  --color-coord: #2c5a50;
+  --color-sq-light: #d4e6e0;
+  --color-sq-dark: #3d7268;
+  --color-accent: #8fd3b6;
+  --color-accent-ink: #0b2420;
+  --color-icon-play: #6fe0a0;
+  --color-icon-settings: #f5b85a;
+  --color-icon-profile: #7cc0f5;
+}
+[data-theme="glass"] html,
+html[data-theme="glass"] {
+  background: linear-gradient(135deg, #0f2a27 0%, #1f4a43 55%, #2c5e52 100%) fixed;
+}
+/* Blur lives on the navigation only: it is the one surface that floats over the backdrop. */
+html[data-theme="glass"] .app-nav {
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+html[data-theme="glass"] dialog {
+  background: #1b3a36;
 }

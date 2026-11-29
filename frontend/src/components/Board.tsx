@@ -1,4 +1,4 @@
-import type { Move, Square } from "chess.js";
+﻿import type { Move, Square } from "chess.js";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { BoardCell, PendingPromotion, PromotionPiece } from "../chess/useChessGame";
 import { COLOR_NAME, PIECE_NAME, glyph } from "../chess/pieces";
@@ -205,7 +205,7 @@ export default function Board({
         ref={boardRef}
         role="grid"
         aria-label="Tabuleiro de xadrez"
-        className="board grid aspect-square w-full grid-cols-8 overflow-hidden rounded-sm border-4 border-ink shadow-[0_6px_0_0_rgba(43,33,24,0.25)] select-none"
+        className="board grid aspect-square w-full grid-cols-8 overflow-hidden rounded-sm border-4 border-line shadow-[0_6px_0_0_rgba(43,33,24,0.25)] select-none"
         onPointerDown={handlePointerDown}
         onKeyDown={handleKeyDown}
       >
@@ -230,7 +230,7 @@ export default function Board({
                   sq,
                   cell.piece ? `${PIECE_NAME[cell.piece.type]} ${COLOR_NAME[cell.piece.color]}` : "vazio",
                   isSelected ? "selecionada" : "",
-                  target ? (isCapture ? "captura possÃ­vel" : "destino possÃ­vel") : "",
+                  target ? (isCapture ? "captura possÃƒÂ­vel" : "destino possÃƒÂ­vel") : "",
                   isCheck ? "rei em xeque" : "",
                 ]
                   .filter(Boolean)
@@ -270,15 +270,15 @@ export default function Board({
                         <span aria-hidden className="absolute inset-0 bg-[#3f7d4a]/55 ring-4 ring-inset ring-[#1f4d2b]" />
                       )}
                       {target && !isCapture && (
-                        <span aria-hidden className="absolute h-[28%] w-[28%] rounded-full bg-ink/45" />
+                        <span aria-hidden className="absolute h-[28%] w-[28%] rounded-full bg-black/40" />
                       )}
                       {target && isCapture && (
-                        <span aria-hidden className="absolute inset-[3%] rounded-full border-[5px] border-ink/55" />
+                        <span aria-hidden className="absolute inset-[3%] rounded-full border-[5px] border-black/45" />
                       )}
                       {showRank && (
                         <span
                           aria-hidden
-                          className={`absolute top-0.5 left-1 text-[clamp(0.55rem,2.4cqw,0.8rem)] leading-none font-bold ${isDark ? "text-sq-light" : "text-[#6b4a2e]"}`}
+                          className={`absolute top-0.5 left-1 text-[clamp(0.55rem,2.4cqw,0.8rem)] leading-none font-bold ${isDark ? "text-sq-light" : "text-coord"}`}
                         >
                           {rankNum}
                         </span>
@@ -286,7 +286,7 @@ export default function Board({
                       {showFile && (
                         <span
                           aria-hidden
-                          className={`absolute right-1 bottom-0.5 text-[clamp(0.55rem,2.4cqw,0.8rem)] leading-none font-bold ${isDark ? "text-sq-light" : "text-[#6b4a2e]"}`}
+                          className={`absolute right-1 bottom-0.5 text-[clamp(0.55rem,2.4cqw,0.8rem)] leading-none font-bold ${isDark ? "text-sq-light" : "text-coord"}`}
                         >
                           {sq[0]}
                         </span>
@@ -331,6 +331,7 @@ export default function Board({
     </div>
   );
 }
+
 
 
 

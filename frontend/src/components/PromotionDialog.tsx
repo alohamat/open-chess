@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+﻿import { useEffect, useRef } from "react";
 import type { Color } from "chess.js";
 import type { PromotionPiece } from "../chess/useChessGame";
 import { PIECE_NAME, glyph } from "../chess/pieces";
@@ -38,7 +38,7 @@ export default function PromotionDialog({ color, onChoose, onCancel }: Props) {
             autoFocus={i === 0}
             aria-label={PIECE_NAME[p]}
             onClick={() => onChoose(p)}
-            className="flex aspect-square min-h-11 flex-col items-center justify-center rounded-sm border-2 border-ink bg-sq-light hover:bg-[#f6e7c5] active:translate-y-px active:bg-sq-dark"
+            className="flex aspect-square min-h-11 flex-col items-center justify-center rounded-sm border-2 border-ink bg-surface hover:bg-surface-strong active:translate-y-px active:bg-surface-strong"
           >
             <span className={`text-4xl leading-none ${color === "w" ? "piece-w" : "piece-b"} piece-static`} aria-hidden>
               {glyph(p)}
@@ -50,10 +50,11 @@ export default function PromotionDialog({ color, onChoose, onCancel }: Props) {
       <button
         type="button"
         onClick={onCancel}
-        className="mt-3 min-h-11 w-full rounded-sm border-2 border-ink px-3 font-semibold hover:bg-sq-light active:translate-y-px"
+        className="mt-3 min-h-11 w-full rounded-sm border-2 border-ink px-3 font-semibold hover:bg-surface active:translate-y-px"
       >
         Cancelar lance
       </button>
     </dialog>
   );
 }
+
