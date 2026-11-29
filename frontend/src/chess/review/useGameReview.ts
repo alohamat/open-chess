@@ -1,5 +1,6 @@
-import type { Color, Move } from "chess.js";
+import { Chess, type Color, type Move, type Square } from "chess.js";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { PromotionPiece } from "../useChessGame";
 import { DEFAULT_ANALYSIS_MOVETIME_MS, createAnalysisEngine } from "./analysisEngine";
 import { classifyGameMove, summarizeReview } from "./classification";
 import type {
@@ -53,6 +54,11 @@ export function useGameReview({
   const [showBestMoveArrow, setShowBestMoveArrow] = useState(true);
   const [coachShowBestArrow, setCoachShowBestArrow] = useState(false);
   const [isAnalyzingLive, setIsAnalyzingLive] = useState(false);
+  const [variationBasePly, setVariationBasePly] = useState<number | null>(null);
+  const [variationMoves, setVariationMoves] = useState<Move[]>([]);
+  const [variationFens, setVariationFens] = useState<string[]>([]);
+  const [variationEval, setVariationEval] = useState<PositionEvaluation | null>(null);
+  const [variationAnalyzing, setVariationAnalyzing] = useState(false);
 
   const historySignature = history.map((m, idx) => makePlyKey(idx, m)).join("|");
   const [seenSignature, setSeenSignature] = useState(historySignature);
@@ -76,6 +82,7 @@ export function useGameReview({
   const batchAbortRef = useRef<AbortController | null>(null);
   const liveAbortRef = useRef<AbortController | null>(null);
   const prewarmAbortRef = useRef<AbortController | null>(null);
+  const variationAbortRef = useRef<AbortController | null>(null);
   const liveRunningRef = useRef(false);
   const liveMoveSigsRef = useRef<string[]>([]);
   const movetimeRef = useRef(movetimeMs);
@@ -115,6 +122,7 @@ export function useGameReview({
       batchAbortRef.current?.abort();
       liveAbortRef.current?.abort();
       prewarmAbortRef.current?.abort();
+      variationAbortRef.current?.abort();
       engineRef.current?.dispose();
       engineRef.current = null;
     };
@@ -356,29 +364,116 @@ export function useGameReview({
     })();
   }, [getEngine, movetimeMs]);
 
+  const exitVariation = useCallback(() => {
+    variationAbortRef.current?.abort();
+    variationAbortRef.current = null;
+    setVariationBasePly(null);
+    setVariationMoves([]);
+    setVariationFens([]);
+    setVariationEval(null);
+    setVariationAnalyzing(false);
+  }, []);
+
+  const evaluateVariationFen = useCallback(
+    (fen: string) => {
+      variationAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      variationAbortRef.current = ctrl;
+      setVariationAnalyzing(true);
+      void (async () => {
+        try {
+          const ev = await getEngine().evaluatePosition({
+            fen,
+            movetimeMs: movetimeRef.current,
+            multiPv: 2,
+            signal: ctrl.signal,
+          });
+          if (!ctrl.signal.aborted) {
+            setVariationEval(ev);
+          }
+        } catch {
+          // Ignore aborted or transient variation analysis errors.
+        } finally {
+          if (!ctrl.signal.aborted) {
+            setVariationAnalyzing(false);
+          }
+        }
+      })();
+    },
+    [getEngine],
+  );
+
+  const playVariationMove = useCallback(
+    (from: Square, to: Square, promotion?: PromotionPiece): Move | null => {
+      const inVar = variationBasePly !== null && variationMoves.length > 0;
+      const baseFen = inVar
+        ? variationFens[variationFens.length - 1]
+        : (fensRef.current[reviewPly] ?? fensRef.current[fensRef.current.length - 1]);
+      if (!baseFen) return null;
+      const g = new Chess(baseFen);
+      let move: Move | null = null;
+      try {
+        move = g.move({ from, to, ...(promotion ? { promotion } : {}) });
+      } catch {
+        return null;
+      }
+      if (!move) return null;
+
+      if (!inVar) {
+        setVariationBasePly(reviewPly);
+        setVariationMoves([move]);
+        setVariationFens([baseFen, move.after]);
+      } else {
+        setVariationMoves((prev) => [...prev, move!]);
+        setVariationFens((prev) => [...prev, move!.after]);
+      }
+      setVariationEval(null);
+      evaluateVariationFen(move.after);
+      return move;
+    },
+    [evaluateVariationFen, reviewPly, variationBasePly, variationFens, variationMoves.length],
+  );
+
+  const stepVariationBack = useCallback(() => {
+    if (variationBasePly === null || variationMoves.length === 0) return;
+    if (variationMoves.length <= 1) {
+      exitVariation();
+      return;
+    }
+    const nextMoves = variationMoves.slice(0, -1);
+    const nextFens = variationFens.slice(0, -1);
+    setVariationMoves(nextMoves);
+    setVariationFens(nextFens);
+    setVariationEval(null);
+    evaluateVariationFen(nextFens[nextFens.length - 1]);
+  }, [evaluateVariationFen, exitVariation, variationBasePly, variationFens, variationMoves]);
+
   const cancelReview = useCallback(() => {
     batchAbortRef.current?.abort();
     batchAbortRef.current = null;
+    exitVariation();
     setReviewOpen(false);
     setReviewStatus("idle");
     setReviewError(null);
-  }, []);
+  }, [exitVariation]);
 
   const exitReview = useCallback(() => {
     batchAbortRef.current?.abort();
     batchAbortRef.current = null;
+    exitVariation();
     setReviewOpen(false);
     if (reviewStatus === "analyzing") {
       setReviewStatus("idle");
     }
-  }, [reviewStatus]);
+  }, [exitVariation, reviewStatus]);
 
   const setReviewPly = useCallback(
     (nextPly: number) => {
+      exitVariation();
       const clamped = Math.max(0, Math.min(historyRef.current.length, nextPly));
       setReviewPlyState(clamped);
     },
-    [],
+    [exitVariation],
   );
 
   const plies = useMemo(
@@ -403,11 +498,12 @@ export function useGameReview({
 
   const jumpToNextKeyError = useCallback((): number | null => {
     if (keyErrorPlies.length === 0) return null;
+    exitVariation();
     const afterCurrent = keyErrorPlies.find((p) => p > reviewPly);
     const target = afterCurrent ?? keyErrorPlies[0];
     setReviewPlyState(target);
     return target;
-  }, [keyErrorPlies, reviewPly]);
+  }, [exitVariation, keyErrorPlies, reviewPly]);
 
   const latestCoachPly: ReviewedPly | null = useMemo(() => {
     if (!coachMode) return null;
@@ -459,5 +555,14 @@ export function useGameReview({
     latestBotPly,
     liveEval,
     isAnalyzingLive,
+    inVariation: variationBasePly !== null && variationMoves.length > 0,
+    variationBasePly,
+    variationMoves,
+    variationFens,
+    variationEval,
+    variationAnalyzing,
+    playVariationMove,
+    stepVariationBack,
+    exitVariation,
   };
 }

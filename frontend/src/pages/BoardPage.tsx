@@ -1,4 +1,4 @@
-import { Chess, type Square } from "chess.js";
+import { Chess, type Move, type Square } from "chess.js";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useSound } from "../audio/soundContext";
 import { resolveMoveSound } from "../audio/soundEvents";
@@ -11,6 +11,8 @@ import {
   type BoardCell,
   type BotStatus,
   type GameStatus,
+  type PendingPromotion,
+  type PromotionPiece,
   type UseChessGameOptions,
 } from "../chess/useChessGame";
 import Board from "../components/Board";
@@ -112,6 +114,7 @@ export default function BoardPage({ gameOptions }: BoardPageProps) {
       : chess.flipped;
 
   const [confirmingResign, setConfirmingResign] = useState(false);
+  const [reviewPending, setReviewPending] = useState<PendingPromotion | null>(null);
   const disarmKey = `${chess.matchStarted}:${history.length}:${chess.setupOpen}:${status.kind}`;
   const [seenDisarmKey, setSeenDisarmKey] = useState(disarmKey);
   if (seenDisarmKey !== disarmKey) {
@@ -246,11 +249,72 @@ export default function BoardPage({ gameOptions }: BoardPageProps) {
   };
 
   const reviewingReady = review.reviewOpen && review.reviewStatus === "ready";
-  const reviewBoardState = useMemo(() => {
+  const reviewDisplayFen = useMemo(() => {
     if (!reviewingReady) return null;
-    const fen = fens[review.reviewPly] ?? fens[fens.length - 1];
-    return boardSnapshotAtFen(fen);
-  }, [fens, review.reviewPly, reviewingReady]);
+    if (review.inVariation && review.variationFens.length > 0) {
+      return review.variationFens[review.variationFens.length - 1];
+    }
+    return fens[review.reviewPly] ?? fens[fens.length - 1];
+  }, [fens, review.inVariation, review.reviewPly, review.variationFens, reviewingReady]);
+
+  const reviewBoardState = useMemo(() => {
+    if (!reviewDisplayFen) return null;
+    return boardSnapshotAtFen(reviewDisplayFen);
+  }, [reviewDisplayFen]);
+
+  const reviewLegalTargets = useCallback(
+    (from: Square): Move[] => {
+      if (!reviewDisplayFen) return [];
+      return new Chess(reviewDisplayFen).moves({ square: from, verbose: true });
+    },
+    [reviewDisplayFen],
+  );
+
+  const playVariationAudio = useCallback(
+    (move: Move) => {
+      const nextGame = new Chess(move.after);
+      playSound(
+        resolveMoveSound({
+          move,
+          inCheck: nextGame.inCheck(),
+          gameOver: nextGame.isGameOver(),
+          mode: chess.config.mode,
+          playerColor: chess.playerColor,
+        }),
+      );
+    },
+    [chess.config.mode, chess.playerColor, playSound],
+  );
+
+  const handleReviewMove = useCallback(
+    (from: Square, to: Square): boolean => {
+      if (!reviewDisplayFen) return false;
+      const g = new Chess(reviewDisplayFen);
+      const legal = g.moves({ square: from, verbose: true });
+      const matching = legal.filter((m) => m.to === to);
+      if (matching.length === 0) return false;
+      if (matching.some((m) => m.promotion)) {
+        setReviewPending({ from, to });
+        return true;
+      }
+      const move = review.playVariationMove(from, to);
+      if (!move) return false;
+      playVariationAudio(move);
+      return true;
+    },
+    [playVariationAudio, review, reviewDisplayFen],
+  );
+
+  const handleReviewPromote = useCallback(
+    (piece: PromotionPiece) => {
+      if (!reviewPending) return;
+      const { from, to } = reviewPending;
+      setReviewPending(null);
+      const move = review.playVariationMove(from, to, piece);
+      if (move) playVariationAudio(move);
+    },
+    [playVariationAudio, review, reviewPending],
+  );
 
   const displayRows = reviewBoardState ? reviewBoardState.rows : chess.rows;
   const displayTurn = reviewBoardState ? reviewBoardState.turn : chess.turn;
@@ -259,7 +323,11 @@ export default function BoardPage({ gameOptions }: BoardPageProps) {
     : chess.kingInCheck;
   let displayLastMove = chess.lastMove;
   if (reviewingReady) {
-    displayLastMove = review.reviewPly >= 1 ? history[review.reviewPly - 1] : null;
+    if (review.inVariation && review.variationMoves.length > 0) {
+      displayLastMove = review.variationMoves[review.variationMoves.length - 1];
+    } else {
+      displayLastMove = review.reviewPly >= 1 ? history[review.reviewPly - 1] : null;
+    }
   }
 
   const currentReviewItem =
@@ -283,7 +351,11 @@ export default function BoardPage({ gameOptions }: BoardPageProps) {
     return undefined;
   }, [coachActive, history, review.plies, review.reviewOpen]);
 
-  const activeBadgeSource = reviewingReady ? currentReviewItem : liveLastReviewed;
+  const activeBadgeSource = reviewingReady
+    ? review.inVariation
+      ? undefined
+      : currentReviewItem
+    : liveLastReviewed;
   const badgeOverlay = activeBadgeSource
     ? {
         square: activeBadgeSource.to,
@@ -292,8 +364,10 @@ export default function BoardPage({ gameOptions }: BoardPageProps) {
     : null;
 
   let bestMoveArrow = null;
-  if (reviewingReady && review.showBestMoveArrow && currentReviewItem?.bestMove) {
-    bestMoveArrow = currentReviewItem.bestMove;
+  if (reviewingReady && review.showBestMoveArrow) {
+    bestMoveArrow = review.inVariation
+      ? review.variationEval?.bestMove ?? null
+      : currentReviewItem?.bestMove ?? null;
   } else if (
     !reviewingReady &&
     coachActive &&
@@ -305,7 +379,9 @@ export default function BoardPage({ gameOptions }: BoardPageProps) {
 
   const showEvalBar = review.reviewOpen || coachActive;
   const activeEval = reviewingReady
-    ? currentReviewItem?.evalAfter ?? null
+    ? review.inVariation
+      ? review.variationEval
+      : currentReviewItem?.evalAfter ?? null
     : review.liveEval;
 
   return (
@@ -366,14 +442,16 @@ export default function BoardPage({ gameOptions }: BoardPageProps) {
               rows={displayRows}
               turn={displayTurn}
               flipped={effectiveFlipped}
-              interactive={!review.reviewOpen && chess.canPlayerMove}
+              interactive={review.reviewOpen ? reviewingReady : chess.canPlayerMove}
               lastMove={displayLastMove}
               kingInCheck={displayKingInCheck}
-              pending={review.reviewOpen ? null : chess.pending}
-              legalTargets={chess.legalTargets}
-              onMove={chess.tryMove}
-              onPromote={chess.confirmPromotion}
-              onCancelPromotion={chess.cancelPromotion}
+              pending={review.reviewOpen ? (reviewingReady ? reviewPending : null) : chess.pending}
+              legalTargets={reviewingReady ? reviewLegalTargets : chess.legalTargets}
+              onMove={reviewingReady ? handleReviewMove : chess.tryMove}
+              onPromote={reviewingReady ? handleReviewPromote : chess.confirmPromotion}
+              onCancelPromotion={
+                reviewingReady ? () => setReviewPending(null) : chess.cancelPromotion
+              }
               onIllegalMove={() => playSound("illegal")}
               badgeOverlay={badgeOverlay}
               bestMoveArrow={bestMoveArrow}
@@ -420,6 +498,12 @@ export default function BoardPage({ gameOptions }: BoardPageProps) {
               onCancelReview={review.cancelReview}
               onExitReview={review.exitReview}
               onNewMatch={handleNewMatch}
+              inVariation={review.inVariation}
+              variationMoves={review.variationMoves}
+              variationEval={review.variationEval}
+              variationAnalyzing={review.variationAnalyzing}
+              onStepVariationBack={review.stepVariationBack}
+              onExitVariation={review.exitVariation}
             />
           ) : (
             <>

@@ -5,7 +5,7 @@ import {
   CLASSIFICATION_META,
   formatEvaluationScore,
 } from "../chess/review/classification";
-import type { MatchReviewSummary, ReviewedPly } from "../chess/review/types";
+import type { MatchReviewSummary, PositionEvaluation, ReviewedPly } from "../chess/review/types";
 import type { ReviewStatus } from "../chess/review/useGameReview";
 import ClassificationBadge from "./ClassificationBadge";
 
@@ -36,6 +36,12 @@ export interface GameReviewPanelProps {
   onCancelReview: () => void;
   onExitReview: () => void;
   onNewMatch: () => void;
+  inVariation?: boolean;
+  variationMoves?: Move[];
+  variationEval?: PositionEvaluation | null;
+  variationAnalyzing?: boolean;
+  onStepVariationBack?: () => void;
+  onExitVariation?: () => void;
 }
 
 export default function GameReviewPanel({
@@ -57,6 +63,12 @@ export default function GameReviewPanel({
   onCancelReview,
   onExitReview,
   onNewMatch,
+  inVariation = false,
+  variationMoves = [],
+  variationEval = null,
+  variationAnalyzing = false,
+  onStepVariationBack,
+  onExitVariation,
 }: GameReviewPanelProps) {
   const totalPlies = history.length;
   const currentReviewed = reviewPly >= 1 ? plies[reviewPly - 1] : undefined;
@@ -206,7 +218,58 @@ export default function GameReviewPanel({
           </div>
 
           <div className="grid gap-2 rounded-sm border-2 border-line bg-surface p-3">
-            {!currentReviewed ? (
+            {inVariation ? (
+              <div data-testid="review-variation-card" className="grid gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-display text-sm font-bold">
+                    Variante paralela ({variationMoves.length}{" "}
+                    {variationMoves.length === 1 ? "lance" : "lances"})
+                  </span>
+                  <span className="rounded-sm border border-line bg-paper px-2 py-0.5 font-mono text-xs font-bold">
+                    {variationAnalyzing
+                      ? "Analisando..."
+                      : variationEval
+                        ? formatEvaluationScore(variationEval)
+                        : "—"}
+                  </span>
+                </div>
+                <p className="rounded-sm border border-line bg-paper px-2 py-1 font-mono text-xs">
+                  {variationMoves.map((m) => m.san).join(" ")}
+                </p>
+                {variationEval?.bestMove && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line bg-paper px-2.5 py-1.5 text-xs">
+                    <span className="font-mono font-semibold">
+                      Melhor resposta: {variationEval.bestMove.from}→{variationEval.bestMove.to}
+                      {variationEval.bestMove.promotion ?? ""}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={onToggleBestArrow}
+                      aria-pressed={showBestArrow}
+                      className="min-h-11 rounded-sm border-2 border-line bg-surface px-2.5 py-1 font-semibold hover:bg-surface-strong active:translate-y-px"
+                    >
+                      {showBestArrow ? "Ocultar seta" : "Mostrar seta"}
+                    </button>
+                  </div>
+                )}
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={onStepVariationBack}
+                    className={btnClass}
+                  >
+                    Desfazer lance
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onExitVariation}
+                    className={btnClass}
+                  >
+                    Voltar à partida
+                  </button>
+                </div>
+              </div>
+            ) : !currentReviewed ? (
               <p className="text-sm text-ink-soft">
                 Posição inicial. Avance para inspecionar cada lance avaliado.
               </p>
