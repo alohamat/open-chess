@@ -1,4 +1,4 @@
-﻿@import "tailwindcss";
+@import "tailwindcss";
 
 @theme {
   --color-paper: #f4eee3;
@@ -23,11 +23,21 @@
     background: var(--color-paper);
     color: var(--color-ink);
   }
+  a[href],
   button:not(:disabled),
-  [role="button"] {
+  summary,
+  select:not(:disabled),
+  label[for],
+  label:has(input:not(:disabled)),
+  input[type="radio"]:not(:disabled),
+  input[type="checkbox"]:not(:disabled),
+  input[type="range"]:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]) {
     cursor: pointer;
   }
-  button:disabled {
+  button:disabled,
+  select:disabled,
+  input:disabled {
     cursor: not-allowed;
   }
   :focus-visible {
@@ -97,9 +107,9 @@
   --color-paper: #12302c;
   --color-ink: #eef6f3;
   --color-ink-soft: #b9d3cb;
-  --color-surface: rgb(255 255 255 / 0.12);
-  --color-surface-strong: rgb(255 255 255 / 0.22);
-  --color-line: rgb(238 246 243 / 0.6);
+  --color-surface: rgb(255 255 255 / 0.08);
+  --color-surface-strong: rgb(255 255 255 / 0.14);
+  --color-line: rgb(238 246 243 / 0.75);
   --color-coord: #2c5a50;
   --color-sq-light: #d4e6e0;
   --color-sq-dark: #3d7268;
@@ -111,7 +121,7 @@
 }
 [data-theme="glass"] html,
 html[data-theme="glass"] {
-  background: linear-gradient(135deg, #0f2a27 0%, #1f4a43 55%, #2c5e52 100%) fixed;
+  background: linear-gradient(135deg, #0f2a27 0%, #193d37 55%, #20483f 100%) fixed;
 }
 /* Blur lives on the navigation only: it is the one surface that floats over the backdrop. */
 html[data-theme="glass"] .app-nav {

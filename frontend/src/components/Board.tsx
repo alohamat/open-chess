@@ -1,4 +1,4 @@
-﻿import type { Move, Square } from "chess.js";
+import type { Move, Square } from "chess.js";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { BoardCell, PendingPromotion, PromotionPiece } from "../chess/useChessGame";
 import { COLOR_NAME, PIECE_NAME, glyph } from "../chess/pieces";
@@ -230,7 +230,7 @@ export default function Board({
                   sq,
                   cell.piece ? `${PIECE_NAME[cell.piece.type]} ${COLOR_NAME[cell.piece.color]}` : "vazio",
                   isSelected ? "selecionada" : "",
-                  target ? (isCapture ? "captura possÃƒÂ­vel" : "destino possÃƒÂ­vel") : "",
+                  target ? (isCapture ? "captura possível" : "destino possível") : "",
                   isCheck ? "rei em xeque" : "",
                 ]
                   .filter(Boolean)
