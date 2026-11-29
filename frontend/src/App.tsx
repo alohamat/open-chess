@@ -1,10 +1,18 @@
-import { Route, Routes } from "react-router-dom";
+﻿import { Navigate, Route, Routes } from "react-router-dom";
+import AppLayout from "./layout/AppLayout";
 import BoardPage from "./pages/BoardPage";
+import ProfilePage from "./pages/ProfilePage";
+import SettingsPage from "./pages/SettingsPage";
 
 export default function App() {
   return (
     <Routes>
-      <Route path="/" element={<BoardPage />}/>
+      <Route element={<AppLayout />}>
+        <Route path="/" element={<BoardPage />} />
+        <Route path="/settings" element={<SettingsPage />} />
+        <Route path="/profile" element={<ProfilePage />} />
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Route>
     </Routes>
-  )
+  );
 }

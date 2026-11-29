@@ -1,10 +1,10 @@
-import { useState } from "react";
+﻿import { useState } from "react";
 import Board from "../components/Board";
 import { COLOR_NAME } from "../chess/pieces";
 import { useChessGame } from "../chess/useChessGame";
 
 const buttonClass =
-  "min-h-11 rounded-sm border-2 border-ink px-4 font-semibold hover:bg-sq-light active:translate-y-px active:bg-sq-dark disabled:border-ink-soft/40 disabled:text-ink-soft/60 disabled:hover:bg-transparent";
+  "min-h-11 rounded-sm border-2 border-ink px-4 font-semibold hover:bg-surface active:translate-y-px active:bg-surface-strong disabled:border-ink-soft/40 disabled:text-ink-soft/60 disabled:hover:bg-transparent";
 
 export default function BoardPage() {
   const chess = useChessGame();
@@ -28,13 +28,13 @@ export default function BoardPage() {
   });
 
   return (
-    <div className="mx-auto flex min-h-dvh w-full max-w-6xl flex-col gap-4 px-3 py-4 sm:gap-6 sm:px-6 sm:py-8">
+    <div className="mx-auto flex w-full max-w-6xl flex-col gap-4 px-3 py-4 sm:gap-6 sm:px-6 sm:py-8">
       <header>
-        <h1 className="font-display text-2xl font-bold sm:text-3xl">open-chess</h1>
+        <h1 className="font-display text-2xl font-bold sm:text-3xl">Jogar</h1>
       </header>
 
-      <main className="grid items-start gap-4 sm:gap-6 lg:grid-cols-[minmax(0,40rem)_minmax(16rem,1fr)]">
-        <div className="mx-auto w-full max-w-[min(40rem,calc(100dvh-9rem))] min-w-0 lg:max-w-none">
+      <div className="grid items-start gap-4 sm:gap-6 lg:grid-cols-[minmax(0,40rem)_minmax(16rem,1fr)]">
+        <div className="mx-auto w-full max-w-[min(40rem,calc(100dvh-12rem))] min-w-0 lg:max-w-none">
           <Board
             rows={chess.rows}
             turn={chess.turn}
@@ -55,7 +55,7 @@ export default function BoardPage() {
             <p
               role="status"
               aria-live="polite"
-              className={`rounded-sm border-2 border-ink px-3 py-2 font-display text-lg font-bold ${over ? "bg-accent text-accent-ink" : "bg-sq-light"}`}
+              className={`rounded-sm border-2 border-ink px-3 py-2 font-display text-lg font-bold ${over ? "bg-accent text-accent-ink" : "bg-surface"}`}
             >
               {statusText}
             </p>
@@ -91,7 +91,10 @@ export default function BoardPage() {
             )}
           </section>
         </aside>
-      </main>
+      </div>
     </div>
   );
 }
+
+
+
