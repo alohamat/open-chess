@@ -1,11 +1,50 @@
+import { spawn } from "node:child_process";
+import { createRequire } from "node:module";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { Chess } from "chess.js";
 import { describe, expect, it } from "vitest";
-import type { BotEngine, ChooseMoveRequest, UciMove } from "../bot/types";
+import { createStockfishEngine } from "../bot/stockfishEngine";
+import type { BotEngine, ChooseMoveRequest, UciMove, UciTransport } from "../bot/types";
 import { useChessGame } from "../useChessGame";
-import { normalizeFenKey } from "./analysisEngine";
+import { createAnalysisEngine, normalizeFenKey } from "./analysisEngine";
 import type { AnalysisEngine, EvaluateRequest, PositionEvaluation } from "./types";
 import { useGameReview } from "./useGameReview";
+
+const require = createRequire(import.meta.url);
+
+function createRealStockfishTransport(): UciTransport {
+  const listeners = new Set<(line: string) => void>();
+  const stockfishPkg = require("stockfish") as { findEngine: (flavor: string) => string };
+  const enginePath = stockfishPkg.findEngine("lite-single");
+  const child = spawn(process.execPath, [enginePath], { stdio: "pipe" });
+  let buffer = "";
+
+  child.stdout.setEncoding("utf8");
+  child.stdout.on("data", (chunk: string) => {
+    buffer += chunk;
+    const lines = buffer.split(/\r?\n/);
+    buffer = lines.pop() ?? "";
+    for (const line of lines) {
+      if (line.trim()) {
+        for (const fn of listeners) fn(line.trim());
+      }
+    }
+  });
+
+  return {
+    postMessage(cmd: string) {
+      child.stdin.write(`${cmd}\n`);
+    },
+    onMessage(listener: (line: string) => void) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    terminate() {
+      listeners.clear();
+      child.kill();
+    },
+  };
+}
 
 class ScriptedAnalysisEngine implements AnalysisEngine {
   readonly calls: EvaluateRequest[] = [];
@@ -236,4 +275,188 @@ describe("useGameReview & useChessGame coachMode orchestration", () => {
     expect(result.current.review.plies).toHaveLength(2);
     expect(result.current.review.latestCoachPly?.ply).toBe(1);
   });
+
+  it("does not spin infinitely or drop Coach feedback when AnalysisEngine resolves cached positions synchronously on moves 1 and 2", async () => {
+    const listeners = new Set<(line: string) => void>();
+    let currentFen = "";
+    const transport: UciTransport = {
+      postMessage(cmd: string) {
+        if (cmd === "uci") {
+          setTimeout(() => {
+            for (const fn of listeners) fn("uciok");
+          }, 2);
+        } else if (cmd === "isready") {
+          setTimeout(() => {
+            for (const fn of listeners) fn("readyok");
+          }, 2);
+        } else if (cmd.startsWith("position fen ")) {
+          currentFen = cmd.slice("position fen ".length).trim();
+        } else if (cmd.startsWith("go ")) {
+          const fenSnap = currentFen;
+          setTimeout(() => {
+            const g = new Chess(fenSnap);
+            const legal = g.moves({ verbose: true });
+            const m1 = legal[0];
+            const m2 = legal[1] ?? legal[0];
+            if (m1) {
+              for (const fn of listeners) {
+                fn(`info depth 10 multipv 1 score cp 25 pv ${m1.from}${m1.to}`);
+              }
+            }
+            if (m2) {
+              for (const fn of listeners) {
+                fn(`info depth 10 multipv 2 score cp 10 pv ${m2.from}${m2.to}`);
+              }
+            }
+            const bm = m1 ? `${m1.from}${m1.to}` : "(none)";
+            for (const fn of listeners) fn(`bestmove ${bm}`);
+          }, 5);
+        }
+      },
+      onMessage(fn) {
+        listeners.add(fn);
+        return () => listeners.delete(fn);
+      },
+      terminate() {
+        listeners.clear();
+      },
+    };
+
+    const realEngine = createAnalysisEngine(() => transport);
+    let evalCalls = 0;
+    let runawayLoopDetected = false;
+    const guardedEngine: AnalysisEngine = {
+      evaluatePosition(req) {
+        evalCalls += 1;
+        if (evalCalls > 15) {
+          runawayLoopDetected = true;
+          return Promise.reject(new Error("Infinite microtask loop in useGameReview!"));
+        }
+        return realEngine.evaluatePosition(req);
+      },
+      clearCache: () => realEngine.clearCache(),
+      dispose: () => realEngine.dispose(),
+    };
+
+    const bot = new InstantBotEngine();
+    bot.nextMoves = [
+      { from: "e7", to: "e5" },
+      { from: "b8", to: "c6" },
+    ];
+
+    const { result } = renderHook(() => {
+      const chess = useChessGame({
+        engineFactory: () => bot,
+        minBotMoveMs: 5,
+      });
+      const review = useGameReview({
+        history: chess.history,
+        fens: chess.fens,
+        coachMode: chess.config.mode === "bot" && chess.config.coachMode,
+        playerColor: chess.playerColor,
+        engineFactory: () => guardedEngine,
+        movetimeMs: 5,
+      });
+      return { chess, review };
+    });
+
+    act(() => {
+      result.current.chess.startMatch({ mode: "bot", sideChoice: "w", coachMode: true });
+    });
+
+    // Move 1 (1. e4 -> bot plays 1... e5 after 5ms)
+    act(() => {
+      result.current.chess.tryMove("e2", "e4");
+    });
+
+    await waitFor(() => {
+      expect(result.current.chess.history).toHaveLength(2);
+      expect(result.current.review.plies.filter(Boolean)).toHaveLength(2);
+    });
+    expect(runawayLoopDetected).toBe(false);
+    expect(result.current.review.latestCoachPly?.ply).toBe(1);
+
+    // Move 2 (2. Nf3 -> bot plays 2... Nc6 after 5ms)
+    act(() => {
+      result.current.chess.tryMove("g1", "f3");
+    });
+
+    await waitFor(() => {
+      expect(result.current.chess.history).toHaveLength(4);
+      expect(result.current.review.plies.filter(Boolean)).toHaveLength(4);
+    });
+    expect(runawayLoopDetected).toBe(false);
+    expect(evalCalls).toBeLessThanOrEqual(10);
+    expect(result.current.review.latestCoachPly?.ply).toBe(3);
+  });
+
+  it(
+    "delivers real-time Coach feedback across moves 1 and 2 with dual real Stockfish WASM engines",
+    async () => {
+      const botEngine = createStockfishEngine(createRealStockfishTransport);
+      const analysisEngine = createAnalysisEngine(createRealStockfishTransport);
+
+      const { result, unmount } = renderHook(() => {
+        const chess = useChessGame({
+          engineFactory: () => botEngine,
+          minBotMoveMs: 0,
+        });
+        const review = useGameReview({
+          history: chess.history,
+          fens: chess.fens,
+          coachMode: chess.config.mode === "bot" && chess.config.coachMode,
+          playerColor: chess.playerColor,
+          engineFactory: () => analysisEngine,
+          movetimeMs: 60,
+        });
+        return { chess, review };
+      });
+
+      try {
+        act(() => {
+          result.current.chess.startMatch({
+            mode: "bot",
+            sideChoice: "w",
+            coachMode: true,
+          });
+        });
+
+        // Move 1: 1. e4 -> real Stockfish bot replies -> real Stockfish coach evaluates both plies
+        act(() => {
+          result.current.chess.tryMove("e2", "e4");
+        });
+
+        await waitFor(
+          () => {
+            expect(result.current.chess.history).toHaveLength(2);
+            expect(result.current.review.plies.filter(Boolean)).toHaveLength(2);
+          },
+          { timeout: 10000 },
+        );
+        expect(result.current.review.latestCoachPly?.ply).toBe(1);
+        expect(result.current.review.latestCoachPly?.comment.length).toBeGreaterThan(3);
+
+        // Move 2: play first legal White move -> real Stockfish bot replies -> coach evaluates plies 3 & 4
+        const legalMove = result.current.chess.game.moves({ verbose: true })[0];
+        act(() => {
+          result.current.chess.tryMove(legalMove.from, legalMove.to);
+        });
+
+        await waitFor(
+          () => {
+            expect(result.current.chess.history).toHaveLength(4);
+            expect(result.current.review.plies.filter(Boolean)).toHaveLength(4);
+          },
+          { timeout: 10000 },
+        );
+        expect(result.current.review.latestCoachPly?.ply).toBe(3);
+        expect(result.current.review.latestCoachPly?.comment.length).toBeGreaterThan(3);
+      } finally {
+        unmount();
+        botEngine.dispose();
+        analysisEngine.dispose();
+      }
+    },
+    20000,
+  );
 });

@@ -1,4 +1,5 @@
 import type { Move } from "chess.js";
+import { useEffect, useRef } from "react";
 import {
   ALL_CLASSIFICATIONS,
   CLASSIFICATION_META,
@@ -61,6 +62,21 @@ export default function GameReviewPanel({
   const currentReviewed = reviewPly >= 1 ? plies[reviewPly - 1] : undefined;
   const pct =
     progress.total > 0 ? Math.round((progress.completed / progress.total) * 100) : 0;
+  const moveListRef = useRef<HTMLOListElement>(null);
+
+  useEffect(() => {
+    if (status !== "ready" || reviewPly < 1) return;
+    const activeBtn = moveListRef.current?.querySelector<HTMLElement>('[aria-current="step"]');
+    if (!activeBtn || typeof activeBtn.scrollIntoView !== "function") return;
+    const reducedMotion =
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    activeBtn.scrollIntoView({
+      block: "nearest",
+      behavior: reducedMotion ? "auto" : "smooth",
+    });
+  }, [reviewPly, status]);
 
   const pairs: { moveNumber: number; whiteIdx: number; blackIdx?: number }[] = [];
   for (let i = 0; i < history.length; i += 2) {
@@ -289,7 +305,10 @@ export default function GameReviewPanel({
 
           <div>
             <h3 className="font-display text-base font-bold">Lances avaliados</h3>
-            <ol className="mt-2 grid max-h-60 grid-cols-[auto_1fr_1fr] gap-1.5 overflow-y-auto font-mono text-sm">
+            <ol
+              ref={moveListRef}
+              className="mt-2 grid max-h-60 grid-cols-[auto_1fr_1fr] gap-1.5 overflow-y-auto font-mono text-sm"
+            >
               {pairs.map((p) => {
                 const wPly = p.whiteIdx + 1;
                 const wRev = plies[p.whiteIdx];

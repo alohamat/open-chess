@@ -23,6 +23,7 @@ export interface PositionEvaluation {
 export interface EvaluateRequest {
   fen: string;
   movetimeMs?: number;
+  depth?: number;
   multiPv?: 1 | 2;
   signal?: AbortSignal;
 }

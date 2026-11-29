@@ -40,8 +40,9 @@ export function parseUciInfoLine(rawLine: string, turn: Color): PvLine | null {
 
   const sign = turn === "w" ? 1 : -1;
   const rawScore = Number(scoreMatch[2]);
-  const cpWhite = scoreMatch[1] === "cp" ? rawScore * sign : null;
-  const mateWhite = scoreMatch[1] === "mate" ? rawScore * sign : null;
+  const signedScore = rawScore === 0 ? 0 : rawScore * sign;
+  const cpWhite = scoreMatch[1] === "cp" ? signedScore : null;
+  const mateWhite = scoreMatch[1] === "mate" ? signedScore : null;
 
   const pv: UciMove[] = [];
   const pvMatch = /\bpv\s+(.+)$/.exec(line);
@@ -73,10 +74,16 @@ interface EvalJob {
   fenKey: string;
   turn: Color;
   multiPv: 1 | 2;
-  linesByPv: Map<number, PvLine>;
+  linesByRoot: Map<string, PvLine>;
   resolve: (ev: PositionEvaluation) => void;
   reject: (err: Error) => void;
   cleanupAbort: () => void;
+}
+
+function pvRootKey(line: PvLine): string {
+  const first = line.pv[0];
+  if (!first) return `slot:${line.multipv}`;
+  return `${first.from}${first.to}${first.promotion ?? ""}`;
 }
 
 type EnginePhase = "idle" | "waiting_uciok" | "waiting_readyok" | "searching" | "draining_stop";
@@ -92,7 +99,20 @@ export function createAnalysisEngine(
   let phase: EnginePhase = "idle";
   let activeJob: EvalJob | null = null;
   const queue: EvalJob[] = [];
-  const cache = new Map<string, { multiPv: 1 | 2; evaluation: PositionEvaluation }>();
+  const cache = new Map<
+    string,
+    { multiPv: 1 | 2; depth: number; evaluation: PositionEvaluation }
+  >();
+
+  const canUseCached = (
+    entry: { multiPv: 1 | 2; depth: number; evaluation: PositionEvaluation } | undefined,
+    multiPv: 1 | 2,
+    requestedDepth: number | undefined,
+  ): entry is { multiPv: 1 | 2; depth: number; evaluation: PositionEvaluation } => {
+    if (!entry || entry.multiPv < multiPv) return false;
+    if (requestedDepth !== undefined && entry.depth < requestedDepth) return false;
+    return true;
+  };
 
   const teardownTransport = () => {
     unbindMessage?.();
@@ -120,7 +140,10 @@ export function createAnalysisEngine(
   };
 
   const finalizeEvaluation = (job: EvalJob, bestMoveLine: string): PositionEvaluation => {
-    const sortedLines = [...job.linesByPv.values()].sort((a, b) => a.multipv - b.multipv);
+    const sortedLines = [...job.linesByRoot.values()]
+      .sort((a, b) => b.depth - a.depth || a.multipv - b.multipv)
+      .slice(0, job.multiPv)
+      .map((line, idx) => ({ ...line, multipv: idx + 1 }));
     const parsedBest = parseUciBestMove(bestMoveLine) ?? sortedLines[0]?.pv[0] ?? null;
     const topLine = sortedLines[0];
 
@@ -135,9 +158,14 @@ export function createAnalysisEngine(
       lines: sortedLines,
     };
 
+    const achievedDepth = topLine ? topLine.depth : (job.req.depth ?? 0);
     const existing = cache.get(job.fenKey);
-    if (!existing || job.multiPv >= existing.multiPv) {
-      cache.set(job.fenKey, { multiPv: job.multiPv, evaluation });
+    if (
+      !existing ||
+      job.multiPv > existing.multiPv ||
+      (job.multiPv === existing.multiPv && achievedDepth >= existing.depth)
+    ) {
+      cache.set(job.fenKey, { multiPv: job.multiPv, depth: achievedDepth, evaluation });
     }
     return evaluation;
   };
@@ -184,9 +212,16 @@ export function createAnalysisEngine(
           pump();
           continue;
         }
-        const ms = activeJob.req.movetimeMs ?? DEFAULT_ANALYSIS_MOVETIME_MS;
         transport.postMessage(`position fen ${activeJob.req.fen}`);
-        transport.postMessage(`go movetime ${ms}`);
+        const reqDepth = activeJob.req.depth;
+        const reqMs = activeJob.req.movetimeMs;
+        if (reqDepth !== undefined && reqMs !== undefined) {
+          transport.postMessage(`go depth ${reqDepth} movetime ${reqMs}`);
+        } else if (reqDepth !== undefined) {
+          transport.postMessage(`go depth ${reqDepth}`);
+        } else {
+          transport.postMessage(`go movetime ${reqMs ?? DEFAULT_ANALYSIS_MOVETIME_MS}`);
+        }
         phase = "searching";
         continue;
       }
@@ -194,9 +229,10 @@ export function createAnalysisEngine(
       if (phase === "searching" && activeJob && line.startsWith("info ")) {
         const parsed = parseUciInfoLine(line, activeJob.turn);
         if (parsed && parsed.multipv <= activeJob.multiPv) {
-          const prev = activeJob.linesByPv.get(parsed.multipv);
+          const rootKey = pvRootKey(parsed);
+          const prev = activeJob.linesByRoot.get(rootKey);
           if (!prev || parsed.depth >= prev.depth) {
-            activeJob.linesByPv.set(parsed.multipv, parsed);
+            activeJob.linesByRoot.set(rootKey, parsed);
           }
         }
         continue;
@@ -234,7 +270,7 @@ export function createAnalysisEngine(
     if (phase !== "idle" || activeJob !== null || queue.length === 0) return;
     const next = queue.shift()!;
     const cached = cache.get(next.fenKey);
-    if (cached && cached.multiPv >= next.multiPv) {
+    if (canUseCached(cached, next.multiPv, next.req.depth)) {
       next.cleanupAbort();
       next.resolve(cached.evaluation);
       pump();
@@ -319,7 +355,7 @@ export function createAnalysisEngine(
       }
 
       const cached = cache.get(fenKey);
-      if (cached && cached.multiPv >= multiPv) {
+      if (canUseCached(cached, multiPv, req.depth)) {
         return Promise.resolve(cached.evaluation);
       }
 
@@ -329,7 +365,7 @@ export function createAnalysisEngine(
           fenKey,
           turn,
           multiPv,
-          linesByPv: new Map(),
+          linesByRoot: new Map(),
           resolve,
           reject,
           cleanupAbort: () => {},

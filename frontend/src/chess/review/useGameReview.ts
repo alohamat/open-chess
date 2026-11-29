@@ -14,6 +14,10 @@ export type ReviewStatus = "idle" | "analyzing" | "ready" | "error";
 
 const ERROR_TIERS = new Set<MoveClassification>(["inaccuracy", "mistake", "miss", "blunder"]);
 
+function makePlyKey(idx: number, move: Pick<Move, "san" | "after">): string {
+  return `${idx}:${move.san}@${move.after}`;
+}
+
 export interface UseGameReviewParams {
   history: Move[];
   fens: string[];
@@ -35,7 +39,9 @@ export function useGameReview({
   engineFactory,
   movetimeMs = 150,
 }: UseGameReviewParams) {
-  const [pliesState, setPliesState] = useState<(ReviewedPly | undefined)[]>([]);
+  const [evaluatedMap, setEvaluatedMap] = useState<ReadonlyMap<string, ReviewedPly>>(
+    () => new Map(),
+  );
   const [reviewOpen, setReviewOpen] = useState(false);
   const [reviewStatus, setReviewStatus] = useState<ReviewStatus>("idle");
   const [reviewError, setReviewError] = useState<string | null>(null);
@@ -47,22 +53,12 @@ export function useGameReview({
   const [showBestMoveArrow, setShowBestMoveArrow] = useState(true);
   const [coachShowBestArrow, setCoachShowBestArrow] = useState(false);
 
-  const historySignature = history.map((m) => `${m.san}@${m.after}`).join("|");
+  const historySignature = history.map((m, idx) => makePlyKey(idx, m)).join("|");
   const [seenSignature, setSeenSignature] = useState(historySignature);
 
   if (seenSignature !== historySignature) {
     setSeenSignature(historySignature);
     setCoachShowBestArrow(false);
-    setPliesState((prev) => {
-      const next: (ReviewedPly | undefined)[] = new Array(history.length);
-      for (let i = 0; i < history.length; i++) {
-        const existing = prev[i];
-        if (existing && existing.fenAfter === history[i].after && existing.san === history[i].san) {
-          next[i] = existing;
-        }
-      }
-      return next;
-    });
     if (history.length === 0 && reviewOpen) {
       setReviewOpen(false);
       setReviewStatus("idle");
@@ -75,16 +71,34 @@ export function useGameReview({
   const engineFactoryRef = useRef(engineFactory);
   const historyRef = useRef(history);
   const fensRef = useRef(fens);
-  const pliesRef = useRef(pliesState);
+  const evaluatedMapRef = useRef<Map<string, ReviewedPly>>(new Map());
   const batchAbortRef = useRef<AbortController | null>(null);
   const liveAbortRef = useRef<AbortController | null>(null);
+  const liveRunningRef = useRef(false);
+  const liveMoveSigsRef = useRef<string[]>([]);
+  const movetimeRef = useRef(movetimeMs);
 
   useEffect(() => {
     engineFactoryRef.current = engineFactory;
     historyRef.current = history;
     fensRef.current = fens;
-    pliesRef.current = pliesState;
+    movetimeRef.current = movetimeMs;
   });
+
+  // Prune stale evaluations whenever history shrinks or diverges (undo / new match).
+  useEffect(() => {
+    const validKeys = new Set(historyRef.current.map((m, idx) => makePlyKey(idx, m)));
+    let removed = false;
+    for (const key of evaluatedMapRef.current.keys()) {
+      if (!validKeys.has(key)) {
+        evaluatedMapRef.current.delete(key);
+        removed = true;
+      }
+    }
+    if (removed) {
+      setEvaluatedMap(new Map(evaluatedMapRef.current));
+    }
+  }, [historySignature]);
 
   const getEngine = useCallback((): AnalysisEngine => {
     if (!engineRef.current) {
@@ -105,54 +119,84 @@ export function useGameReview({
 
   // Live Coach background evaluation whenever coachMode is active and plies are missing.
   useEffect(() => {
-    if (!coachMode || reviewOpen || history.length === 0) {
+    if (!coachMode || reviewOpen || historyRef.current.length === 0) {
       liveAbortRef.current?.abort();
       liveAbortRef.current = null;
+      liveRunningRef.current = false;
+      liveMoveSigsRef.current = [];
       return;
     }
 
-    const hasMissing = history.some((m, idx) => {
-      const ex = pliesState[idx];
-      return !ex || ex.fenAfter !== m.after;
-    });
-    if (!hasMissing) return;
+    const nextSigs = historyRef.current.map((m, idx) => makePlyKey(idx, m));
+    const prevSigs = liveMoveSigsRef.current;
+    const shrunkOrDiverged =
+      nextSigs.length < prevSigs.length ||
+      prevSigs.some((sig, idx) => nextSigs[idx] !== sig);
+    liveMoveSigsRef.current = nextSigs;
 
-    liveAbortRef.current?.abort();
+    if (shrunkOrDiverged) {
+      liveAbortRef.current?.abort();
+      liveAbortRef.current = null;
+      liveRunningRef.current = false;
+    }
+
+    const hasMissing = nextSigs.some((key) => !evaluatedMapRef.current.has(key));
+    if (!hasMissing || liveRunningRef.current) return;
+
     const controller = new AbortController();
     liveAbortRef.current = controller;
+    liveRunningRef.current = true;
     const engine = getEngine();
 
     void (async () => {
+      const attemptedInLoop = new Set<string>();
       try {
-        for (let i = 0; i < history.length; i++) {
-          if (controller.signal.aborted) return;
-          const move = history[i];
-          const existing = pliesRef.current[i];
-          if (existing && existing.fenAfter === move.after) continue;
+        while (!controller.signal.aborted) {
+          const curHistory = historyRef.current;
+          const curFens = fensRef.current;
+          let targetIdx = -1;
+          let targetKey = "";
+          for (let i = 0; i < curHistory.length; i++) {
+            const key = makePlyKey(i, curHistory[i]);
+            if (!evaluatedMapRef.current.has(key) && !attemptedInLoop.has(key)) {
+              targetIdx = i;
+              targetKey = key;
+              break;
+            }
+          }
+          if (targetIdx === -1) break;
+          attemptedInLoop.add(targetKey);
 
-          const fenBefore = fens[i];
-          const fenAfter = fens[i + 1];
+          const move = curHistory[targetIdx];
+          const fenBefore = curFens[targetIdx];
+          const fenAfter = curFens[targetIdx + 1];
           const evalBefore = await engine.evaluatePosition({
             fen: fenBefore,
-            movetimeMs,
+            movetimeMs: movetimeRef.current,
             multiPv: 2,
             signal: controller.signal,
           });
           if (controller.signal.aborted) return;
           const evalAfter = await engine.evaluatePosition({
             fen: fenAfter,
-            movetimeMs,
+            movetimeMs: movetimeRef.current,
             multiPv: 2,
             signal: controller.signal,
           });
           if (controller.signal.aborted) return;
 
-          // Verify history did not shrink or diverge on this index while Stockfish was searching.
-          if (historyRef.current[i]?.after !== move.after) return;
+          if (
+            !historyRef.current[targetIdx] ||
+            makePlyKey(targetIdx, historyRef.current[targetIdx]) !== targetKey
+          ) {
+            return;
+          }
 
-          const prevReviewed = i > 0 ? pliesRef.current[i - 1] ?? null : null;
+          const prevKey =
+            targetIdx > 0 ? makePlyKey(targetIdx - 1, historyRef.current[targetIdx - 1]) : null;
+          const prevReviewed = prevKey ? evaluatedMapRef.current.get(prevKey) ?? null : null;
           const classified = classifyGameMove({
-            ply: i + 1,
+            ply: targetIdx + 1,
             fenBefore,
             fenAfter,
             move,
@@ -161,23 +205,20 @@ export function useGameReview({
             prevReviewedPly: prevReviewed,
           });
 
-          setPliesState((curr) => {
-            if (historyRef.current[i]?.after !== move.after) return curr;
-            const copy = curr.slice(0, historyRef.current.length);
-            copy[i] = classified;
-            pliesRef.current = copy;
-            return copy;
-          });
+          // Update ref synchronously BEFORE scheduling React render so the while loop never re-reads targetIdx as missing.
+          evaluatedMapRef.current.set(targetKey, classified);
+          setEvaluatedMap(new Map(evaluatedMapRef.current));
         }
       } catch {
         // Ignore aborts or transient live coach worker hiccups; post-game review has explicit retry.
+      } finally {
+        if (liveAbortRef.current === controller) {
+          liveAbortRef.current = null;
+          liveRunningRef.current = false;
+        }
       }
     })();
-
-    return () => {
-      controller.abort();
-    };
-  }, [coachMode, fens, getEngine, history, historySignature, movetimeMs, pliesState, reviewOpen]);
+  }, [coachMode, getEngine, historySignature, reviewOpen]);
 
   const startReview = useCallback(() => {
     const snapHistory = historyRef.current;
@@ -185,16 +226,18 @@ export function useGameReview({
     if (snapHistory.length === 0) return;
 
     liveAbortRef.current?.abort();
+    liveAbortRef.current = null;
+    liveRunningRef.current = false;
     batchAbortRef.current?.abort();
 
     const controller = new AbortController();
     batchAbortRef.current = controller;
 
     const total = snapHistory.length;
-    const initialDone = snapHistory.reduce((acc, m, idx) => {
-      const ex = pliesRef.current[idx];
-      return ex && ex.fenAfter === m.after ? acc + 1 : acc;
-    }, 0);
+    const initialDone = snapHistory.reduce(
+      (acc, m, idx) => (evaluatedMapRef.current.has(makePlyKey(idx, m)) ? acc + 1 : acc),
+      0,
+    );
 
     setReviewOpen(true);
     setReviewError(null);
@@ -212,13 +255,13 @@ export function useGameReview({
 
     void (async () => {
       try {
-        const working = pliesRef.current.slice(0, total);
         let completed = initialDone;
 
         for (let i = 0; i < total; i++) {
           if (controller.signal.aborted) return;
           const move = snapHistory[i];
-          if (working[i] && working[i]!.fenAfter === move.after) {
+          const key = makePlyKey(i, move);
+          if (evaluatedMapRef.current.has(key)) {
             continue;
           }
 
@@ -239,6 +282,7 @@ export function useGameReview({
           });
           if (controller.signal.aborted) return;
 
+          const prevKey = i > 0 ? makePlyKey(i - 1, snapHistory[i - 1]) : null;
           const classified = classifyGameMove({
             ply: i + 1,
             fenBefore,
@@ -246,13 +290,12 @@ export function useGameReview({
             move,
             evalBefore,
             evalAfter,
-            prevReviewedPly: i > 0 ? working[i - 1] ?? null : null,
+            prevReviewedPly: prevKey ? evaluatedMapRef.current.get(prevKey) ?? null : null,
           });
 
-          working[i] = classified;
+          evaluatedMapRef.current.set(key, classified);
           completed += 1;
-          pliesRef.current = working.slice();
-          setPliesState(working.slice());
+          setEvaluatedMap(new Map(evaluatedMapRef.current));
           setProgress({ completed, total });
         }
 
@@ -299,12 +342,8 @@ export function useGameReview({
   );
 
   const plies = useMemo(
-    () =>
-      history.map((m, i) => {
-        const ex = pliesState[i];
-        return ex && ex.fenAfter === m.after ? ex : undefined;
-      }),
-    [history, pliesState],
+    () => history.map((m, i) => evaluatedMap.get(makePlyKey(i, m))),
+    [evaluatedMap, history],
   );
 
   const summary: MatchReviewSummary = useMemo(() => {

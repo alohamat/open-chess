@@ -139,6 +139,10 @@ describe("AnalysisEngine helpers", () => {
       parseUciInfoLine("info depth 12 multipv 1 score cp 80 upperbound pv e2e4", "w"),
     ).toBeNull();
     expect(parseUciInfoLine("info depth 10 currmove e2e4 currmovenumber 1", "w")).toBeNull();
+
+    // Zero score on Black's turn normalizes to +0, never -0
+    const blackZero = parseUciInfoLine("info depth 10 multipv 1 score cp 0 pv e7e5", "b");
+    expect(Object.is(blackZero?.cpWhite, 0)).toBe(true);
   });
 });
 
@@ -231,8 +235,42 @@ describe("createAnalysisEngine UCI state machine & caching", () => {
     const resNext = await nextPromise;
     expect(resNext.bestMove).toEqual({ from: "g1", to: "f3" });
 
+    // Depth-based search sends "go depth N" and bypasses movetime-only cache when deeper depth requested
+    const depthPromise = engine.evaluatePosition({ fen: startFen, depth: 16, multiPv: 2 });
+    transport.emit("readyok");
+    expect(transport.sent[transport.sent.length - 2]).toBe(`position fen ${startFen}`);
+    expect(transport.sent[transport.sent.length - 1]).toBe("go depth 16");
+    transport.emit("info depth 16 multipv 1 score cp 44 pv d2d4 d7d5");
+    transport.emit("info depth 16 multipv 2 score cp 35 pv e2e4 e7e5");
+    transport.emit("bestmove d2d4");
+    const resDepth = await depthPromise;
+    expect(resDepth.cpWhite).toBe(44);
+    expect(resDepth.bestMove).toEqual({ from: "d2", to: "d4" });
+
     engine.dispose();
     expect(transport.terminated).toBe(true);
+  });
+
+  it("prevents duplicate root moves in lines[0] and lines[1] when movetime stops mid-depth", async () => {
+    let transport!: FakeUciTransport;
+    const engine = createAnalysisEngine(() => {
+      transport = new FakeUciTransport();
+      return transport;
+    });
+
+    const startFen = new Chess().fen();
+    const p = engine.evaluatePosition({ fen: startFen, movetimeMs: 150, multiPv: 2 });
+    transport.emit("uciok");
+    transport.emit("readyok");
+    transport.emit("info depth 11 multipv 1 score cp 20 pv e2e4 e7e5");
+    transport.emit("info depth 11 multipv 2 score cp 15 pv d2d4 d7d5");
+    transport.emit("info depth 12 multipv 1 score cp 180 pv d2d4 d7d5");
+    transport.emit("bestmove d2d4");
+
+    const res = await p;
+    expect(res.lines[0].pv[0]).toEqual({ from: "d2", to: "d4" });
+    expect(res.lines[1].pv[0]).toEqual({ from: "e2", to: "e4" });
+    engine.dispose();
   });
 });
 

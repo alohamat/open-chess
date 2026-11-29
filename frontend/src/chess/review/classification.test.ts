@@ -181,6 +181,27 @@ describe("10-Tier Chess.com Move Classifier & Coach Comments", () => {
 
     expect(reviewed.classification).toBe("great");
     expect(reviewed.comment).toContain("Grande lance");
+
+    // Also classifies finding the ONLY forced mate (when already ahead on cp so win% gap < 15) as great
+    const defendedMateFen = "5rk1/5ppp/8/8/8/8/4RPPP/4R1K1 w - - 0 20";
+    const gDefMate = new Chess(defendedMateFen);
+    const mDefMate = gDefMate.move("Re8");
+    const mateReviewed = classifyGameMove({
+      ply: 39,
+      fenBefore: defendedMateFen,
+      fenAfter: gDefMate.fen(),
+      move: mDefMate,
+      evalBefore: makeEval(defendedMateFen, {
+        mateWhite: 2,
+        bestMove: { from: "e2", to: "e8" },
+        secondLineCpWhite: 520,
+      }),
+      evalAfter: makeEval(gDefMate.fen(), {
+        mateWhite: 1,
+        bestMove: { from: "f8", to: "e8" },
+      }),
+    });
+    expect(mateReviewed.classification).toBe("great");
   });
 
   it("classifies best, excellent, good, inaccuracy, and mistake across progressive win-loss tiers", () => {
