@@ -1,1 +1,63 @@
-@import "tailwindcss";
+﻿@import "tailwindcss";
+
+@theme {
+  --color-paper: #f4eee3;
+  --color-ink: #2b2118;
+  --color-ink-soft: #5c4d3f;
+  --color-sq-light: #ecd9b3;
+  --color-sq-dark: #a47650;
+  --color-accent: #7a3b1e;
+  --color-accent-ink: #fffaf0;
+  --font-display: Georgia, "Times New Roman", serif;
+}
+
+@layer base {
+  html {
+    background: var(--color-paper);
+    color: var(--color-ink);
+  }
+  button:not(:disabled),
+  [role="button"] {
+    cursor: pointer;
+  }
+  button:disabled {
+    cursor: not-allowed;
+  }
+  :focus-visible {
+    outline: 3px solid var(--color-accent);
+    outline-offset: 2px;
+  }
+}
+
+.board {
+  container-type: inline-size;
+}
+
+.piece {
+  font-size: 10.5cqw;
+  line-height: 1;
+  font-family: "Segoe UI Symbol", "Noto Sans Symbols 2", "Apple Symbols", "DejaVu Sans", sans-serif;
+  pointer-events: none;
+  user-select: none;
+}
+.piece-w {
+  color: #fffaf0;
+  text-shadow: 0 0 1px #2b2118, 0 0 1px #2b2118, 0 0 2px #2b2118, 0 1px 0 #2b2118, 0 -1px 0 #2b2118, 1px 0 0 #2b2118, -1px 0 0 #2b2118;
+}
+.piece-b {
+  color: #231a12;
+  text-shadow: 0 0 1px rgba(255, 250, 240, 0.55);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+    animation: none !important;
+  }
+}
+
+@keyframes reject {
+  0%, 100% { transform: translateX(0); }
+  25% { transform: translateX(-4px); }
+  75% { transform: translateX(4px); }
+}
