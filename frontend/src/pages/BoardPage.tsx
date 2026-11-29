@@ -1,25 +1,60 @@
-﻿import { useState } from "react";
+import { useEffect, useState } from "react";
 import Board from "../components/Board";
+import MatchSetupPanel from "../components/MatchSetupPanel";
 import { COLOR_NAME } from "../chess/pieces";
-import { useChessGame } from "../chess/useChessGame";
+import { useChessGame, type UseChessGameOptions } from "../chess/useChessGame";
 
 const buttonClass =
-  "min-h-11 rounded-sm border-2 border-ink px-4 font-semibold hover:bg-surface active:translate-y-px active:bg-surface-strong disabled:border-ink-soft/40 disabled:text-ink-soft/60 disabled:hover:bg-transparent";
+  "min-h-11 rounded-sm border-2 border-line bg-paper px-3 py-1.5 font-semibold hover:bg-surface active:translate-y-px active:bg-surface-strong disabled:border-ink-soft/40 disabled:bg-transparent disabled:text-ink-soft/60 disabled:hover:bg-transparent";
 
-export default function BoardPage() {
-  const chess = useChessGame();
-  const [flipped, setFlipped] = useState(false);
-  const { status, history } = chess;
+interface BoardPageProps {
+  gameOptions?: UseChessGameOptions;
+}
+
+export default function BoardPage({ gameOptions }: BoardPageProps) {
+  const chess = useChessGame(gameOptions);
+  const { status, history, botStatus, botError } = chess;
+
+  const [confirmingResign, setConfirmingResign] = useState(false);
+  const disarmKey = `${chess.matchStarted}:${history.length}:${chess.setupOpen}:${status.kind}`;
+  const [seenDisarmKey, setSeenDisarmKey] = useState(disarmKey);
+  if (seenDisarmKey !== disarmKey) {
+    setSeenDisarmKey(disarmKey);
+    if (confirmingResign) {
+      setConfirmingResign(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!confirmingResign) return;
+    const timer = window.setTimeout(() => setConfirmingResign(false), 4000);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setConfirmingResign(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [confirmingResign]);
 
   const over = status.kind !== "playing";
   const statusText =
     status.kind === "checkmate"
       ? `Xeque-mate. Vitória das ${COLOR_NAME[status.winner]}.`
-      : status.kind === "draw"
-        ? `Empate: ${status.reason}.`
-        : status.check
-          ? `Xeque! Vez das ${COLOR_NAME[status.turn]}.`
-          : `Vez das ${COLOR_NAME[status.turn]}.`;
+      : status.kind === "resigned"
+        ? `Vitória das ${COLOR_NAME[status.winner]} por desistência.`
+        : status.kind === "draw"
+          ? `Empate: ${status.reason}.`
+          : botStatus === "loading"
+            ? "Carregando Stockfish..."
+            : botStatus === "thinking"
+              ? "Stockfish pensando..."
+              : status.check
+                ? `Xeque! Vez das ${COLOR_NAME[status.turn]}.`
+                : `Vez das ${COLOR_NAME[status.turn]}.`;
 
   const pairs: { n: number; w: string; b?: string }[] = [];
   history.forEach((m, i) => {
@@ -27,19 +62,29 @@ export default function BoardPage() {
     else pairs[pairs.length - 1].b = m.san;
   });
 
+  const handleResignClick = () => {
+    if (!chess.canResign) return;
+    if (!confirmingResign) {
+      setConfirmingResign(true);
+      return;
+    }
+    setConfirmingResign(false);
+    chess.resign();
+  };
+
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-4 px-3 py-4 sm:gap-6 sm:px-6 sm:py-8">
       <header>
         <h1 className="font-display text-2xl font-bold sm:text-3xl">Jogar</h1>
       </header>
 
-      <div className="grid items-start gap-4 sm:gap-6 lg:grid-cols-[minmax(0,40rem)_minmax(16rem,1fr)]">
+      <div className="grid items-start gap-4 sm:gap-6 lg:grid-cols-[minmax(0,40rem)_minmax(20rem,1fr)]">
         <div className="mx-auto w-full max-w-[min(40rem,calc(100dvh-12rem))] min-w-0 lg:max-w-none">
           <Board
             rows={chess.rows}
             turn={chess.turn}
-            flipped={flipped}
-            interactive={!over}
+            flipped={chess.flipped}
+            interactive={chess.canPlayerMove}
             lastMove={chess.lastMove}
             kingInCheck={chess.kingInCheck}
             pending={chess.pending}
@@ -50,27 +95,81 @@ export default function BoardPage() {
           />
         </div>
 
-        <aside className="grid min-w-0 gap-4 sm:grid-cols-2 sm:items-start lg:grid-cols-1">
-          <section className="grid gap-3">
+        <aside className="grid min-w-0 gap-4">
+          <div className="grid gap-3">
+            <MatchSetupPanel
+              open={chess.setupOpen}
+              config={chess.config}
+              playerColor={chess.playerColor}
+              onChange={chess.setConfig}
+              onStart={() => chess.startMatch()}
+            />
+
             <p
               role="status"
               aria-live="polite"
-              className={`rounded-sm border-2 border-ink px-3 py-2 font-display text-lg font-bold ${over ? "bg-accent text-accent-ink" : "bg-surface"}`}
+              className={`rounded-sm border-2 border-line px-3 py-2 font-display text-lg font-bold ${
+                over ? "bg-accent text-accent-ink" : "bg-surface"
+              }`}
             >
               {statusText}
             </p>
-            <div className="grid grid-cols-1 gap-2 min-[420px]:grid-cols-3 sm:grid-cols-1 lg:grid-cols-3">
-              <button type="button" className={buttonClass} onClick={chess.undo} disabled={history.length === 0}>
+
+            {botStatus === "error" && (
+              <div
+                role="alert"
+                className="grid gap-2 rounded-sm border-2 border-line bg-surface p-3"
+              >
+                <p className="text-sm font-semibold">
+                  {botError ?? "Não foi possível calcular o lance do Stockfish."}
+                </p>
+                <button
+                  type="button"
+                  onClick={chess.retryBotMove}
+                  className="min-h-11 rounded-sm border-2 border-line bg-accent px-3 text-sm font-semibold text-accent-ink hover:opacity-95 active:translate-y-px"
+                >
+                  Tentar novamente
+                </button>
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                className={buttonClass}
+                onClick={chess.undo}
+                disabled={!chess.canUndo}
+              >
                 Desfazer
               </button>
-              <button type="button" className={buttonClass} onClick={() => setFlipped((f) => !f)}>
+              <button
+                type="button"
+                className={buttonClass}
+                onClick={() => chess.setFlipped((f) => !f)}
+              >
                 Virar tabuleiro
               </button>
-              <button type="button" className={buttonClass} onClick={chess.reset}>
+              <button
+                type="button"
+                onClick={handleResignClick}
+                disabled={!chess.canResign}
+                className={
+                  confirmingResign
+                    ? "min-h-11 rounded-sm border-2 border-line bg-accent px-3 py-1.5 font-semibold text-accent-ink underline decoration-2 underline-offset-4 active:translate-y-px"
+                    : buttonClass
+                }
+              >
+                {confirmingResign ? "Confirmar desistência?" : "Desistir"}
+              </button>
+              <button
+                type="button"
+                className={buttonClass}
+                onClick={chess.openSetup}
+              >
                 Nova partida
               </button>
             </div>
-          </section>
+          </div>
 
           <section aria-labelledby="moves-title">
             <h2 id="moves-title" className="font-display text-lg font-bold">
@@ -95,6 +194,3 @@ export default function BoardPage() {
     </div>
   );
 }
-
-
-
