@@ -1,58 +1,38 @@
-import { CLASSIFICATION_META } from "../chess/review/classification";
+import { BADGE_VISUALS, CLASSIFICATION_META } from "../chess/review/classification";
 import type { MoveClassification } from "../chess/review/types";
-
-interface StyleSpec {
-  bg: string;
-  fg: string;
-}
-
-// Contrast-checked (WCAG AA >= 5.27:1 for every foreground/background pair).
-const BADGE_STYLES: Record<MoveClassification, StyleSpec> = {
-  brilliant: { bg: "#0e7470", fg: "#ffffff" },
-  great: { bg: "#1d569e", fg: "#ffffff" },
-  best: { bg: "#246b35", fg: "#ffffff" },
-  excellent: { bg: "#2f7a43", fg: "#ffffff" },
-  good: { bg: "#3b6e52", fg: "#ffffff" },
-  book: { bg: "#7a5228", fg: "#ffffff" },
-  inaccuracy: { bg: "#f0c243", fg: "#1f1608" },
-  mistake: { bg: "#e8832a", fg: "#1f1206" },
-  miss: { bg: "#b93829", fg: "#ffffff" },
-  blunder: { bg: "#991f17", fg: "#ffffff" },
-};
 
 function BadgeGlyph({ classification }: { classification: MoveClassification }) {
   switch (classification) {
     case "brilliant":
       return (
-        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" className="h-[68%] w-[68%]">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" className="h-[72%] w-[72%]">
           <path
-            d="M7.2 4.5h3.1l-.5 9.2H7.7l-.5-9.2Zm1.55 11.4a1.9 1.9 0 1 1 0 3.8 1.9 1.9 0 0 1 0-3.8Zm4.95-11.4h3.1l-.5 9.2h-2.1l-.5-9.2Zm1.55 11.4a1.9 1.9 0 1 1 0 3.8 1.9 1.9 0 0 1 0-3.8Z"
+            d="M6.8 4.2h3.5l-.55 9.6H7.35L6.8 4.2Zm1.75 11.5a2.1 2.1 0 1 1 0 4.2 2.1 2.1 0 0 1 0-4.2Zm5.15-11.5h3.5l-.55 9.6h-2.4l-.55-9.6Zm1.75 11.5a2.1 2.1 0 1 1 0 4.2 2.1 2.1 0 0 1 0-4.2Z"
             fill="currentColor"
           />
         </svg>
       );
     case "great":
       return (
-        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" className="h-[68%] w-[68%]">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" className="h-[72%] w-[72%]">
           <path
-            d="M10.2 4.5h3.6l-.6 9.4h-2.4l-.6-9.4ZM12 16a2.1 2.1 0 1 1 0 4.2A2.1 2.1 0 0 1 12 16Z"
+            d="M10 4.2h4l-.65 9.7h-2.7L10 4.2ZM12 15.8a2.2 2.2 0 1 1 0 4.4 2.2 2.2 0 0 1 0-4.4Z"
             fill="currentColor"
           />
         </svg>
       );
     case "best":
-      // Owner-approved R-04 domain convention: 5-point star denotes engine Best Move as in Chess.com.
       return (
-        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" className="h-[68%] w-[68%]">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" className="h-[70%] w-[70%]">
           <path
-            d="m12 3.4 2.65 5.38 5.94.86-4.3 4.19 1.02 5.91L12 16.95l-5.31 2.79 1.02-5.91-4.3-4.19 5.94-.86L12 3.4Z"
+            d="m12 3.1 2.75 5.58 6.15.9-4.45 4.34 1.05 6.13L12 17.16l-5.5 2.89 1.05-6.13-4.45-4.34 6.15-.9L12 3.1Z"
             fill="currentColor"
           />
         </svg>
       );
     case "excellent":
       return (
-        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" className="h-[68%] w-[68%]">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" className="h-[70%] w-[70%]">
           <path
             d="M9.5 11V6.8A2.3 2.3 0 0 1 11.8 4.5l.6.1a1.6 1.6 0 0 1 1.2 1.9l-.7 3.5h4.3a2 2 0 0 1 1.96 2.4l-1.1 5.5a2 2 0 0 1-1.96 1.6H9.5V11Zm-4 0h2.5v8.5H5.5a1 1 0 0 1-1-1V12a1 1 0 0 1 1-1Z"
             fill="currentColor"
@@ -61,9 +41,9 @@ function BadgeGlyph({ classification }: { classification: MoveClassification }) 
       );
     case "good":
       return (
-        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" className="h-[68%] w-[68%]">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" className="h-[72%] w-[72%]">
           <path
-            d="m9.6 16.2-4.3-4.3 2-2 2.3 2.3 7.1-7.1 2 2-9.1 9.1Z"
+            d="m9.6 16.6-4.5-4.5 2.2-2.2 2.3 2.3 7.3-7.3 2.2 2.2-9.5 9.5Z"
             fill="currentColor"
           />
         </svg>
@@ -79,12 +59,12 @@ function BadgeGlyph({ classification }: { classification: MoveClassification }) 
       );
     case "inaccuracy":
       return (
-        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" className="h-[72%] w-[72%]">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" className="h-[76%] w-[76%]">
           <text
             x="12"
-            y="17"
+            y="17.2"
             textAnchor="middle"
-            fontSize="14.5"
+            fontSize="15"
             fontWeight="900"
             fontFamily="system-ui, sans-serif"
             fill="currentColor"
@@ -95,12 +75,12 @@ function BadgeGlyph({ classification }: { classification: MoveClassification }) 
       );
     case "mistake":
       return (
-        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" className="h-[72%] w-[72%]">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" className="h-[76%] w-[76%]">
           <text
             x="12"
-            y="17.5"
+            y="17.6"
             textAnchor="middle"
-            fontSize="16"
+            fontSize="17"
             fontWeight="900"
             fontFamily="system-ui, sans-serif"
             fill="currentColor"
@@ -111,21 +91,21 @@ function BadgeGlyph({ classification }: { classification: MoveClassification }) 
       );
     case "miss":
       return (
-        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" className="h-[65%] w-[65%]">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" className="h-[68%] w-[68%]">
           <path
-            d="M6.4 4.6 12 10.2l5.6-5.6 1.8 1.8L13.8 12l5.6 5.6-1.8 1.8L12 13.8l-5.6 5.6-1.8-1.8L10.2 12 4.6 6.4l1.8-1.8Z"
+            d="M6.4 4.6 12 10.2l5.6-5.6 2 2L14 12.2l5.6 5.6-2 2L12 14.2l-5.6 5.6-2-2 5.6-5.6-5.6-5.6 2-2Z"
             fill="currentColor"
           />
         </svg>
       );
     case "blunder":
       return (
-        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" className="h-[72%] w-[72%]">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" className="h-[76%] w-[76%]">
           <text
             x="12"
-            y="17"
+            y="17.2"
             textAnchor="middle"
-            fontSize="14"
+            fontSize="14.8"
             fontWeight="900"
             fontFamily="system-ui, sans-serif"
             fill="currentColor"
@@ -153,7 +133,7 @@ export default function ClassificationBadge({
   testId,
 }: ClassificationBadgeProps) {
   const meta = CLASSIFICATION_META[classification];
-  const spec = BADGE_STYLES[classification];
+  const spec = BADGE_VISUALS[classification];
 
   if (withLabel) {
     return (
@@ -161,7 +141,7 @@ export default function ClassificationBadge({
         data-testid={testId}
         data-classification={classification}
         style={{ backgroundColor: spec.bg, color: spec.fg }}
-        className="inline-flex items-center gap-1.5 rounded-sm border-2 border-[#1a120a] px-2.5 py-0.5 text-xs font-bold shadow-[0_0_0_1px_#fffaf0]"
+        className="inline-flex items-center gap-1.5 rounded-full border-2 border-[#1a120a] px-2.5 py-0.5 text-xs font-extrabold tracking-tight shadow-[0_0_0_1.5px_#fffaf0,0_2px_4px_rgba(0,0,0,0.28)]"
       >
         <span className="inline-flex size-4 shrink-0 items-center justify-center">
           <BadgeGlyph classification={classification} />
@@ -173,10 +153,14 @@ export default function ClassificationBadge({
 
   const sizeClass =
     size === "sm"
-      ? "size-5 border border-[#1a120a] shadow-[0_0_0_1px_#fffaf0]"
+      ? "size-5 border-[1.5px] border-[#1a120a] shadow-[0_0_0_1px_#fffaf0]"
       : size === "board"
-        ? "h-[36%] w-[36%] min-h-4 min-w-4 border-2 border-[#1a120a] shadow-[0_0_0_2px_#fffaf0]"
-        : "size-7 border-2 border-[#1a120a] shadow-[0_0_0_1px_#fffaf0]";
+        ? `h-[52%] w-[52%] min-h-6 min-w-6 border-2 border-[#1a120a] animate-[badge-pop_0.28s_cubic-bezier(0.22,1,0.36,1)] ${
+            spec.emphatic
+              ? "shadow-[0_0_0_2.5px_#fffaf0,0_4px_10px_rgba(0,0,0,0.5)]"
+              : "shadow-[0_0_0_2px_#fffaf0,0_3px_7px_rgba(0,0,0,0.42)]"
+          }`
+        : "size-7 border-2 border-[#1a120a] shadow-[0_0_0_1.5px_#fffaf0]";
 
   return (
     <span

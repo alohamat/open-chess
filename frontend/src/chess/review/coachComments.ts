@@ -11,18 +11,55 @@ export const PIECE_VALUE: Record<PieceSymbol, number> = {
   k: 0,
 };
 
-const PIECE_PHRASE: Record<PieceSymbol, { pronoun: string; name: string }> = {
-  p: { pronoun: "seu", name: "peão" },
-  n: { pronoun: "seu", name: "cavalo" },
-  b: { pronoun: "seu", name: "bispo" },
-  r: { pronoun: "sua", name: "torre" },
-  q: { pronoun: "sua", name: "dama" },
-  k: { pronoun: "seu", name: "rei" },
+const PIECE_PHRASE: Record<
+  PieceSymbol,
+  { pronoun: string; name: string; participle: string }
+> = {
+  p: { pronoun: "seu", name: "peão", participle: "pendurado" },
+  n: { pronoun: "seu", name: "cavalo", participle: "pendurado" },
+  b: { pronoun: "seu", name: "bispo", participle: "pendurado" },
+  r: { pronoun: "sua", name: "torre", participle: "pendurada" },
+  q: { pronoun: "sua", name: "dama", participle: "pendurada" },
+  k: { pronoun: "seu", name: "rei", participle: "exposto" },
 };
 
 export interface HungPieceInfo {
   piece: PieceSymbol;
   square: Square;
+  netLoss: number;
+}
+
+export function computeMaterialBalanceCp(fen: string, perspective: Color): number {
+  const board = new Chess(fen).board();
+  let sum = 0;
+  for (const row of board) {
+    for (const cell of row) {
+      if (!cell || cell.type === "k") continue;
+      const val = PIECE_VALUE[cell.type] * 100;
+      sum += cell.color === perspective ? val : -val;
+    }
+  }
+  return sum;
+}
+
+export function moverMateCount(ev: PositionEvaluation, moverColor: Color): number | null {
+  if (ev.mateWhite === null || ev.terminal !== null) return null;
+  return moverColor === "w" ? ev.mateWhite : -ev.mateWhite;
+}
+
+export function evalEquivalentCpForColor(ev: PositionEvaluation, color: Color): number {
+  if (ev.terminal === "checkmate") {
+    return ev.winner === color ? 1500 : -1500;
+  }
+  if (ev.terminal === "draw") {
+    return 0;
+  }
+  const mate = moverMateCount(ev, color);
+  if (mate !== null) {
+    return mate > 0 ? 1400 - Math.min(300, Math.abs(mate) * 15) : -1400 + Math.min(300, Math.abs(mate) * 15);
+  }
+  const rawCp = ev.cpWhite ?? 0;
+  return color === "w" ? rawCp : -rawCp;
 }
 
 export function detectHungPiece(
@@ -60,18 +97,80 @@ export function detectHungPiece(
     }
   }
 
-  return worst ? { piece: worst.piece, square: worst.square } : null;
+  return worst
+    ? { piece: worst.piece, square: worst.square, netLoss: worst.netLoss }
+    : null;
 }
 
-export function detectSoundSacrifice(
-  fenAfter: string,
-  moverColor: Color,
-  playedMove: Move,
-): boolean {
-  return detectHungPiece(fenAfter, moverColor, playedMove) !== null;
+/**
+ * Chess.com-style sound sacrifice check for Brilliant (!!) moves:
+ * Verifies the player was NOT already losing that material by force before the move
+ * (prevents forks or hopeless positions from counting as sacrifices), and intentionally
+ * offered at least an exchange or piece while maintaining strong compensation.
+ */
+export function detectSoundSacrifice(params: {
+  fenBefore: string;
+  fenAfter: string;
+  moverColor: Color;
+  playedMove: Move;
+  evalBefore: PositionEvaluation;
+  evalAfter: PositionEvaluation;
+}): boolean {
+  const { fenBefore, fenAfter, moverColor, playedMove, evalBefore, evalAfter } = params;
+  if (playedMove.piece === "k") return false;
+
+  const matBeforeCp = computeMaterialBalanceCp(fenBefore, moverColor);
+  const cpBeforeMover = evalEquivalentCpForColor(evalBefore, moverColor);
+
+  // If engine evaluation before the move was already way below static material,
+  // a piece was already forked/trapped by force rather than sacrificed voluntarily.
+  if (cpBeforeMover < matBeforeCp - 150) {
+    return false;
+  }
+
+  const after = new Chess(fenAfter);
+  const oppCaptures = after.moves({ verbose: true }).filter((m) => m.captured);
+  if (oppCaptures.length === 0) return false;
+
+  const immediateGain = playedMove.captured ? PIECE_VALUE[playedMove.captured] : 0;
+  const oppBestReplyTo = evalAfter.bestMove?.to ?? null;
+
+  for (const cap of oppCaptures) {
+    const victimCell = after.get(cap.to);
+    if (!victimCell || victimCell.color !== moverColor) continue;
+    const victimVal = PIECE_VALUE[victimCell.type];
+    if (victimVal < 3) continue;
+
+    const attackerVal = PIECE_VALUE[cap.piece];
+    const defended = after.isAttacked(cap.to, moverColor);
+    const expectedLossOnSquare = defended ? victimVal - attackerVal : victimVal;
+    const netLoss = expectedLossOnSquare - immediateGain;
+
+    // Classic exchange sacrifice (e.g., Rxf6 gxf6 Qxf6: Rook=5 for Minor=3 + Pawn=1)
+    const isClassicExchangeSac =
+      victimVal === 5 && immediateGain === 3 && attackerVal === 1 && cap.to === playedMove.to;
+
+    if (netLoss < 2 && !isClassicExchangeSac) continue;
+
+    const isDirectOffer = cap.to === playedMove.to;
+    if (isDirectOffer) {
+      return true;
+    }
+
+    // Indirect sacrifice (leaving a piece en prise elsewhere to launch an attack):
+    // Require either that opponent's engine-best reply captures it, or the piece is undefended
+    // while our move created a forcing tactical threat (check, capture, or promotion).
+    const forcingPlayed =
+      after.inCheck() || Boolean(playedMove.captured) || Boolean(playedMove.promotion);
+    if (oppBestReplyTo === cap.to || (!defended && forcingPlayed)) {
+      return true;
+    }
+  }
+
+  return false;
 }
 
-function detectMissedAdvantageousCapture(
+export function detectMissedAdvantageousCapture(
   fenBefore: string,
   bestMove: UciMove | null,
 ): Square | null {
@@ -92,15 +191,10 @@ function detectMissedAdvantageousCapture(
   if (capturedVal < 3) return null;
   const attackerVal = PIECE_VALUE[legal.piece];
   const defendedByOpp = before.isAttacked(legal.to, opp);
-  if (!defendedByOpp || capturedVal > attackerVal) {
+  if (!defendedByOpp || capturedVal - attackerVal >= 2) {
     return legal.to;
   }
   return null;
-}
-
-export function moverMateCount(ev: PositionEvaluation, moverColor: Color): number | null {
-  if (ev.mateWhite === null || ev.terminal !== null) return null;
-  return moverColor === "w" ? ev.mateWhite : -ev.mateWhite;
 }
 
 export function buildCoachComment(params: {
@@ -139,10 +233,14 @@ export function buildCoachComment(params: {
     return `Lance teórico: ${openingName}.`;
   }
   if (classification === "brilliant") {
-    return "Sacrifício brilhante! Entrega material mantendo ataque forte.";
+    return "Sacrifício brilhante! Entrega material em troca de iniciativa decisiva.";
   }
   if (classification === "great") {
-    return "Grande lance! Única jogada que sustenta a posição.";
+    const mateAfter = moverMateCount(evalAfter, moverColor);
+    if (mateAfter !== null && mateAfter > 0) {
+      return `Grande lance! Encontra a sequência única de mate em ${mateAfter}.`;
+    }
+    return "Grande lance! Única jogada forte para sustentar ou dominar a posição.";
   }
 
   const mateBefore = moverMateCount(evalBefore, moverColor);
@@ -178,10 +276,7 @@ export function buildCoachComment(params: {
     const hung = detectHungPiece(fenAfter, moverColor, move);
     if (hung) {
       const p = PIECE_PHRASE[hung.piece];
-      return `Você deixou ${p.pronoun} ${p.name} pendurada em ${hung.square}.`.replace(
-        "seu peão pendurada",
-        "seu peão pendurado",
-      ).replace("seu cavalo pendurada", "seu cavalo pendurado").replace("seu bispo pendurada", "seu bispo pendurado");
+      return `Você deixou ${p.pronoun} ${p.name} ${p.participle} em ${hung.square}.`;
     }
   }
 
@@ -201,25 +296,25 @@ export function buildCoachComment(params: {
     case "best":
       return "Melhor lance da posição.";
     case "excellent":
-      return "Excelente lance, mantendo boa posição.";
+      return "Excelente lance, mantendo pressão e precisão.";
     case "good":
-      return "Lance sólido, segue o plano da posição.";
+      return "Bom lance, segue um plano seguro na posição.";
     case "miss":
       return bestMoveSan
-        ? `Chance perdida: ${bestMoveSan} punia o erro adversário.`
-        : "Chance perdida de ampliar a vantagem.";
+        ? `Chance perdida: ${bestMoveSan} aproveitava a falha tática adversária.`
+        : "Chance perdida de obter vantagem clara.";
     case "inaccuracy":
       return bestMoveSan
-        ? `Imprecisão: ${bestMoveSan} era mais preciso aqui.`
-        : "Imprecisão posicional.";
+        ? `Imprecisão: ${bestMoveSan} mantinha coordenação superior.`
+        : "Imprecisão que cede pequena iniciativa.";
     case "mistake":
       return bestMoveSan
-        ? `Erro: ${bestMoveSan} mantinha defesa superior.`
-        : "Erro que cede vantagem ao adversário.";
+        ? `Erro: ${bestMoveSan} evitava perder terreno importante.`
+        : "Erro que entrega vantagem clara ao adversário.";
     case "blunder":
       return bestMoveSan
-        ? `Capivara: ${bestMoveSan} evitava perder a posição.`
-        : "Capivara que compromete a posição.";
+        ? `Capivara: ${bestMoveSan} era essencial para defender a posição.`
+        : "Capivara grave que compromete a partida.";
     default:
       return "Lance avaliado.";
   }

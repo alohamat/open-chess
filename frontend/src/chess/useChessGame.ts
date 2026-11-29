@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { resolveMoveSound, type SoundCue } from "../audio/soundEvents";
 import { createStockfishEngine } from "./bot/stockfishEngine";
 import { DEFAULT_BOT_ELO, type BotDifficulty, type BotEngine, type UciMove } from "./bot/types";
+import { DEFAULT_COACH_DELAY_MS } from "./coachSettingsContext";
 import type { AnalysisEngine } from "./review/types";
 
 export type PromotionPiece = "q" | "r" | "b" | "n";
@@ -37,6 +38,7 @@ export interface UseChessGameOptions {
   engineFactory?: () => BotEngine;
   analysisEngineFactory?: () => AnalysisEngine;
   minBotMoveMs?: number;
+  coachMoveDelayMs?: number;
   analysisMovetimeMs?: number;
   randomColor?: () => Color;
   onSound?: (cue: SoundCue) => void;
@@ -91,6 +93,7 @@ export function useChessGame(options?: UseChessGameOptions) {
   const engineWarmRef = useRef(false);
   const requestIdRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
+  const staggerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pacingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const sync = useCallback(() => setVersion((v) => v + 1), []);
@@ -105,6 +108,10 @@ export function useChessGame(options?: UseChessGameOptions) {
 
   const cancelBotTurn = useCallback(() => {
     requestIdRef.current += 1;
+    if (staggerTimerRef.current !== null) {
+      clearTimeout(staggerTimerRef.current);
+      staggerTimerRef.current = null;
+    }
     if (pacingTimerRef.current !== null) {
       clearTimeout(pacingTimerRef.current);
       pacingTimerRef.current = null;
@@ -121,6 +128,10 @@ export function useChessGame(options?: UseChessGameOptions) {
   useEffect(() => {
     return () => {
       requestIdRef.current += 1;
+      if (staggerTimerRef.current !== null) {
+        clearTimeout(staggerTimerRef.current);
+        staggerTimerRef.current = null;
+      }
       if (pacingTimerRef.current !== null) {
         clearTimeout(pacingTimerRef.current);
         pacingTimerRef.current = null;
@@ -167,6 +178,10 @@ export function useChessGame(options?: UseChessGameOptions) {
   const runBotTurn = useCallback(
     (difficulty: BotDifficulty) => {
       if (game.isGameOver() || stateRef.current.resignedWinner !== null) return;
+      if (staggerTimerRef.current !== null) {
+        clearTimeout(staggerTimerRef.current);
+        staggerTimerRef.current = null;
+      }
       if (pacingTimerRef.current !== null) {
         clearTimeout(pacingTimerRef.current);
         pacingTimerRef.current = null;
@@ -185,33 +200,53 @@ export function useChessGame(options?: UseChessGameOptions) {
 
       const startedAt = Date.now();
       const fen = game.fen();
-      const minMs = optionsRef.current?.minBotMoveMs ?? 300;
+      const isCoach = stateRef.current.config.coachMode;
+      const minMs =
+        optionsRef.current?.minBotMoveMs ??
+        (isCoach ? (optionsRef.current?.coachMoveDelayMs ?? DEFAULT_COACH_DELAY_MS) : 300);
+      const staggerMs =
+        optionsRef.current?.minBotMoveMs === undefined &&
+        isCoach &&
+        minMs >= 1000 &&
+        game.history().length > 0
+          ? 350
+          : 0;
 
-      getEngine()
-        .chooseMove({ fen, difficulty, signal: controller.signal })
-        .then((move) => {
-          if (requestIdRef.current !== reqId || controller.signal.aborted) return;
-          const remaining = minMs - (Date.now() - startedAt);
-          if (remaining > 0) {
-            pacingTimerRef.current = setTimeout(() => {
+      const launchSearch = () => {
+        staggerTimerRef.current = null;
+        if (requestIdRef.current !== reqId || controller.signal.aborted) return;
+        getEngine()
+          .chooseMove({ fen, difficulty, signal: controller.signal })
+          .then((move) => {
+            if (requestIdRef.current !== reqId || controller.signal.aborted) return;
+            const remaining = minMs - (Date.now() - startedAt);
+            if (remaining > 0) {
+              pacingTimerRef.current = setTimeout(() => {
+                applyBotMove(move, reqId);
+              }, remaining);
+            } else {
               applyBotMove(move, reqId);
-            }, remaining);
-          } else {
-            applyBotMove(move, reqId);
-          }
-        })
-        .catch((err: unknown) => {
-          if (requestIdRef.current !== reqId || controller.signal.aborted) return;
-          if (err instanceof Error && err.name === "AbortError") return;
-          abortRef.current = null;
-          const message =
-            err instanceof Error && err.message
-              ? err.message
-              : "Não foi possível calcular o lance do Stockfish.";
-          stateRef.current.botStatus = "error";
-          setBotStatus("error");
-          setBotError(message);
-        });
+            }
+          })
+          .catch((err: unknown) => {
+            if (requestIdRef.current !== reqId || controller.signal.aborted) return;
+            if (err instanceof Error && err.name === "AbortError") return;
+            abortRef.current = null;
+            const message =
+              err instanceof Error && err.message
+                ? err.message
+                : "Não foi possível calcular o lance do Stockfish.";
+            stateRef.current.botStatus = "error";
+            setBotStatus("error");
+            setBotError(message);
+          });
+      };
+
+      if (staggerMs > 0) {
+        staggerTimerRef.current = setTimeout(launchSearch, staggerMs);
+      } else {
+        launchSearch();
+      }
     },
     [applyBotMove, game, getEngine],
   );

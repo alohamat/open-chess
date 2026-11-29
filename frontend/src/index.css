@@ -80,6 +80,21 @@
   75% { transform: translateX(4px); }
 }
 
+@keyframes badge-pop {
+  0% {
+    opacity: 0;
+    transform: scale(0.45);
+  }
+  65% {
+    opacity: 1;
+    transform: scale(1.14);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
 
 [data-theme="dark"] {
   color-scheme: dark;

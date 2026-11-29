@@ -1,14 +1,29 @@
-﻿import { useId, useState } from "react";
+import { useId, useState } from "react";
 import { useSound } from "../audio/soundContext";
+import {
+  COACH_DELAY_PRESETS_MS,
+  COACH_DELAY_STEP_MS,
+  DEFAULT_COACH_DELAY_MS,
+  MAX_COACH_DELAY_MS,
+  MIN_COACH_DELAY_MS,
+  useCoachSettings,
+} from "../chess/coachSettingsContext";
 import { SoundOffIcon, SoundOnIcon } from "../layout/icons";
 import { THEMES, searchThemes } from "../theme/themes";
 import { useTheme } from "../theme/ThemeProvider";
 
+function formatSeconds(ms: number): string {
+  const sec = ms / 1000;
+  return Number.isInteger(sec) ? `${sec} s` : `${sec.toFixed(1).replace(".", ",")} s`;
+}
+
 export default function SettingsPage() {
   const { theme, setTheme } = useTheme();
   const { soundEnabled, toggleSound } = useSound();
+  const { coachMoveDelayMs, setCoachMoveDelayMs } = useCoachSettings();
   const [query, setQuery] = useState("");
   const searchId = useId();
+  const coachDelayId = useId();
   const results = searchThemes(query);
 
   return (
@@ -45,6 +60,57 @@ export default function SettingsPage() {
             <span className="sr-only">Efeitos sonoros, </span>
             <span>{soundEnabled ? "Ativado" : "Silenciado"}</span>
           </button>
+        </div>
+      </section>
+
+      <section aria-labelledby="coach-settings-title" className="mt-8">
+        <h2 id="coach-settings-title" className="font-display text-xl font-bold">
+          Bot Treinador
+        </h2>
+        <div className="mt-3 grid gap-3 rounded-sm border-2 border-line bg-surface p-3 sm:p-4">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <label htmlFor={coachDelayId} className="font-display text-lg font-bold">
+              Tempo de resposta do treinador
+            </label>
+            <span className="rounded-sm border-2 border-line bg-paper px-2.5 py-0.5 font-mono text-sm font-bold">
+              {formatSeconds(coachMoveDelayMs)}
+              {coachMoveDelayMs === DEFAULT_COACH_DELAY_MS ? " (padrão)" : ""}
+            </span>
+          </div>
+          <p className="text-sm text-ink-soft">
+            Intervalo que o treinador aguarda antes de jogar, dando tempo para você ver o selo de
+            revisão na peça e ler a dica em tempo real.
+          </p>
+          <input
+            id={coachDelayId}
+            type="range"
+            min={MIN_COACH_DELAY_MS}
+            max={MAX_COACH_DELAY_MS}
+            step={COACH_DELAY_STEP_MS}
+            value={coachMoveDelayMs}
+            onChange={(e) => setCoachMoveDelayMs(Number(e.target.value))}
+            className="min-h-11 w-full accent-accent"
+          />
+          <div className="grid grid-cols-3 gap-2 sm:grid-cols-5">
+            {COACH_DELAY_PRESETS_MS.map((presetMs) => {
+              const active = coachMoveDelayMs === presetMs;
+              return (
+                <button
+                  key={presetMs}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setCoachMoveDelayMs(presetMs)}
+                  className={`min-h-11 rounded-sm border-2 border-line px-2 py-1.5 text-sm font-semibold active:translate-y-px ${
+                    active
+                      ? "bg-accent text-accent-ink underline decoration-2 underline-offset-4"
+                      : "bg-paper text-ink hover:bg-surface-strong"
+                  }`}
+                >
+                  {formatSeconds(presetMs)}
+                </button>
+              );
+            })}
+          </div>
         </div>
       </section>
 

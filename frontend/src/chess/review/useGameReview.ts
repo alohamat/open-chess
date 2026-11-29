@@ -1,6 +1,6 @@
 import type { Color, Move } from "chess.js";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { createAnalysisEngine } from "./analysisEngine";
+import { DEFAULT_ANALYSIS_MOVETIME_MS, createAnalysisEngine } from "./analysisEngine";
 import { classifyGameMove, summarizeReview } from "./classification";
 import type {
   AnalysisEngine,
@@ -37,7 +37,7 @@ export function useGameReview({
   coachMode,
   playerColor,
   engineFactory,
-  movetimeMs = 150,
+  movetimeMs = DEFAULT_ANALYSIS_MOVETIME_MS,
 }: UseGameReviewParams) {
   const [evaluatedMap, setEvaluatedMap] = useState<ReadonlyMap<string, ReviewedPly>>(
     () => new Map(),
@@ -52,6 +52,7 @@ export function useGameReview({
   const [reviewPly, setReviewPlyState] = useState(0);
   const [showBestMoveArrow, setShowBestMoveArrow] = useState(true);
   const [coachShowBestArrow, setCoachShowBestArrow] = useState(false);
+  const [isAnalyzingLive, setIsAnalyzingLive] = useState(false);
 
   const historySignature = history.map((m, idx) => makePlyKey(idx, m)).join("|");
   const [seenSignature, setSeenSignature] = useState(historySignature);
@@ -74,6 +75,7 @@ export function useGameReview({
   const evaluatedMapRef = useRef<Map<string, ReviewedPly>>(new Map());
   const batchAbortRef = useRef<AbortController | null>(null);
   const liveAbortRef = useRef<AbortController | null>(null);
+  const prewarmAbortRef = useRef<AbortController | null>(null);
   const liveRunningRef = useRef(false);
   const liveMoveSigsRef = useRef<string[]>([]);
   const movetimeRef = useRef(movetimeMs);
@@ -112,10 +114,39 @@ export function useGameReview({
     return () => {
       batchAbortRef.current?.abort();
       liveAbortRef.current?.abort();
+      prewarmAbortRef.current?.abort();
       engineRef.current?.dispose();
       engineRef.current = null;
     };
   }, []);
+
+  // Pre-warm initial position when Coach Mode starts so move 1 evaluates in a single pass.
+  const initialFen = fens[0];
+  useEffect(() => {
+    if (!coachMode || reviewOpen || history.length > 0 || !initialFen) {
+      prewarmAbortRef.current?.abort();
+      prewarmAbortRef.current = null;
+      return;
+    }
+    const controller = new AbortController();
+    prewarmAbortRef.current = controller;
+    void getEngine()
+      .evaluatePosition({
+        fen: initialFen,
+        movetimeMs: movetimeRef.current,
+        multiPv: 2,
+        signal: controller.signal,
+      })
+      .catch(() => {
+        /* ignore prewarm aborts */
+      });
+    return () => {
+      controller.abort();
+      if (prewarmAbortRef.current === controller) {
+        prewarmAbortRef.current = null;
+      }
+    };
+  }, [coachMode, getEngine, history.length, initialFen, reviewOpen]);
 
   // Live Coach background evaluation whenever coachMode is active and plies are missing.
   useEffect(() => {
@@ -124,6 +155,7 @@ export function useGameReview({
       liveAbortRef.current = null;
       liveRunningRef.current = false;
       liveMoveSigsRef.current = [];
+      setIsAnalyzingLive(false);
       return;
     }
 
@@ -141,11 +173,16 @@ export function useGameReview({
     }
 
     const hasMissing = nextSigs.some((key) => !evaluatedMapRef.current.has(key));
-    if (!hasMissing || liveRunningRef.current) return;
+    if (!hasMissing) {
+      setIsAnalyzingLive(false);
+      return;
+    }
+    if (liveRunningRef.current) return;
 
     const controller = new AbortController();
     liveAbortRef.current = controller;
     liveRunningRef.current = true;
+    setIsAnalyzingLive(true);
     const engine = getEngine();
 
     void (async () => {
@@ -205,7 +242,6 @@ export function useGameReview({
             prevReviewedPly: prevReviewed,
           });
 
-          // Update ref synchronously BEFORE scheduling React render so the while loop never re-reads targetIdx as missing.
           evaluatedMapRef.current.set(targetKey, classified);
           setEvaluatedMap(new Map(evaluatedMapRef.current));
         }
@@ -215,6 +251,7 @@ export function useGameReview({
         if (liveAbortRef.current === controller) {
           liveAbortRef.current = null;
           liveRunningRef.current = false;
+          setIsAnalyzingLive(false);
         }
       }
     })();
@@ -225,9 +262,12 @@ export function useGameReview({
     const snapFens = fensRef.current;
     if (snapHistory.length === 0) return;
 
+    prewarmAbortRef.current?.abort();
+    prewarmAbortRef.current = null;
     liveAbortRef.current?.abort();
     liveAbortRef.current = null;
     liveRunningRef.current = false;
+    setIsAnalyzingLive(false);
     batchAbortRef.current?.abort();
 
     const controller = new AbortController();
@@ -381,6 +421,15 @@ export function useGameReview({
     return null;
   }, [coachMode, playerColor, plies]);
 
+  const latestBotPly: ReviewedPly | null = useMemo(() => {
+    if (!coachMode) return null;
+    for (let i = plies.length - 1; i >= 0; i--) {
+      const p = plies[i];
+      if (p && p.color !== playerColor) return p;
+    }
+    return null;
+  }, [coachMode, playerColor, plies]);
+
   const liveEval: PositionEvaluation | null = useMemo(() => {
     for (let i = plies.length - 1; i >= 0; i--) {
       if (plies[i]) return plies[i]!.evalAfter;
@@ -407,6 +456,8 @@ export function useGameReview({
     coachShowBestArrow,
     setCoachShowBestArrow,
     latestCoachPly,
+    latestBotPly,
     liveEval,
+    isAnalyzingLive,
   };
 }

@@ -4,7 +4,7 @@ import type { UciMove, UciTransport } from "../bot/types";
 import type { PromotionPiece } from "../useChessGame";
 import type { AnalysisEngine, EvaluateRequest, PositionEvaluation, PvLine } from "./types";
 
-const DEFAULT_ANALYSIS_MOVETIME_MS = 150;
+export const DEFAULT_ANALYSIS_MOVETIME_MS = 260;
 const PROMO_SET = new Set<PromotionPiece>(["q", "r", "b", "n"]);
 
 export function normalizeFenKey(fen: string): string {
@@ -22,6 +22,11 @@ function parseUciCoordinateMove(token: string): UciMove | null {
     return { from, to, promotion: promo };
   }
   return { from, to };
+}
+
+function uciKey(move: UciMove | null | undefined): string {
+  if (!move) return "";
+  return `${move.from}${move.to}${move.promotion ?? ""}`;
 }
 
 export function parseUciInfoLine(rawLine: string, turn: Color): PvLine | null {
@@ -74,6 +79,8 @@ interface EvalJob {
   fenKey: string;
   turn: Color;
   multiPv: 1 | 2;
+  legalRootCount: number;
+  linesByDepth: Map<number, Map<number, PvLine>>;
   linesByRoot: Map<string, PvLine>;
   resolve: (ev: PositionEvaluation) => void;
   reject: (err: Error) => void;
@@ -83,7 +90,7 @@ interface EvalJob {
 function pvRootKey(line: PvLine): string {
   const first = line.pv[0];
   if (!first) return `slot:${line.multipv}`;
-  return `${first.from}${first.to}${first.promotion ?? ""}`;
+  return uciKey(first);
 }
 
 type EnginePhase = "idle" | "waiting_uciok" | "waiting_readyok" | "searching" | "draining_stop";
@@ -139,12 +146,63 @@ export function createAnalysisEngine(
     phase = "waiting_readyok";
   };
 
+  const selectConsistentLines = (job: EvalJob, parsedBest: UciMove | null): PvLine[] => {
+    const targetLines = Math.min(job.multiPv, Math.max(1, job.legalRootCount));
+    const depthsDesc = [...job.linesByDepth.keys()].sort((a, b) => b - a);
+
+    let chosen: PvLine[] = [];
+    let chosenDepth = -1;
+
+    for (const d of depthsDesc) {
+      const slotMap = job.linesByDepth.get(d)!;
+      if (slotMap.size >= targetLines) {
+        chosen = [...slotMap.values()].sort((a, b) => a.multipv - b.multipv);
+        chosenDepth = d;
+        break;
+      }
+    }
+
+    if (chosen.length === 0 && depthsDesc.length > 0) {
+      const latestMap = job.linesByDepth.get(depthsDesc[0])!;
+      chosen = [...latestMap.values()].sort((a, b) => a.multipv - b.multipv);
+      chosenDepth = depthsDesc[0];
+    }
+
+    // If a partial deeper iteration updated multipv 1 for the chosen best move, adopt its deeper score cleanly.
+    if (depthsDesc.length > 0 && depthsDesc[0] > chosenDepth) {
+      const partialTop = job.linesByDepth.get(depthsDesc[0])?.get(1);
+      if (partialTop) {
+        const partialRoot = pvRootKey(partialTop);
+        if (!parsedBest || partialRoot === uciKey(parsedBest)) {
+          const second = chosen.find((l) => pvRootKey(l) !== partialRoot);
+          chosen = second ? [partialTop, { ...second, multipv: 2 }] : [partialTop];
+        }
+      }
+    }
+
+    if (chosen.length === 0 && job.linesByRoot.size > 0) {
+      chosen = [...job.linesByRoot.values()]
+        .sort((a, b) => b.depth - a.depth || a.multipv - b.multipv)
+        .slice(0, job.multiPv);
+    }
+
+    // Ensure bestMove aligns with line 1 if Stockfish chose a root present in linesByRoot.
+    const bestKey = uciKey(parsedBest);
+    if (bestKey && chosen[0] && pvRootKey(chosen[0]) !== bestKey) {
+      const matchingRoot = job.linesByRoot.get(bestKey);
+      if (matchingRoot && matchingRoot.depth >= chosen[0].depth - 1) {
+        const others = chosen.filter((l) => pvRootKey(l) !== bestKey);
+        chosen = [matchingRoot, ...others].slice(0, job.multiPv);
+      }
+    }
+
+    return chosen.slice(0, job.multiPv).map((line, idx) => ({ ...line, multipv: idx + 1 }));
+  };
+
   const finalizeEvaluation = (job: EvalJob, bestMoveLine: string): PositionEvaluation => {
-    const sortedLines = [...job.linesByRoot.values()]
-      .sort((a, b) => b.depth - a.depth || a.multipv - b.multipv)
-      .slice(0, job.multiPv)
-      .map((line, idx) => ({ ...line, multipv: idx + 1 }));
-    const parsedBest = parseUciBestMove(bestMoveLine) ?? sortedLines[0]?.pv[0] ?? null;
+    const rawBest = parseUciBestMove(bestMoveLine);
+    const sortedLines = selectConsistentLines(job, rawBest);
+    const parsedBest = rawBest ?? sortedLines[0]?.pv[0] ?? null;
     const topLine = sortedLines[0];
 
     const evaluation: PositionEvaluation = {
@@ -229,6 +287,13 @@ export function createAnalysisEngine(
       if (phase === "searching" && activeJob && line.startsWith("info ")) {
         const parsed = parseUciInfoLine(line, activeJob.turn);
         if (parsed && parsed.multipv <= activeJob.multiPv) {
+          let atDepth = activeJob.linesByDepth.get(parsed.depth);
+          if (!atDepth) {
+            atDepth = new Map();
+            activeJob.linesByDepth.set(parsed.depth, atDepth);
+          }
+          atDepth.set(parsed.multipv, parsed);
+
           const rootKey = pvRootKey(parsed);
           const prev = activeJob.linesByRoot.get(rootKey);
           if (!prev || parsed.depth >= prev.depth) {
@@ -359,12 +424,16 @@ export function createAnalysisEngine(
         return Promise.resolve(cached.evaluation);
       }
 
+      const legalRootCount = validator.moves().length;
+
       return new Promise<PositionEvaluation>((resolve, reject) => {
         const job: EvalJob = {
           req,
           fenKey,
           turn,
           multiPv,
+          legalRootCount,
+          linesByDepth: new Map(),
           linesByRoot: new Map(),
           resolve,
           reject,

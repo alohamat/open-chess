@@ -2,6 +2,7 @@ import { Chess, type Square } from "chess.js";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useSound } from "../audio/soundContext";
 import { resolveMoveSound } from "../audio/soundEvents";
+import { useCoachSettings } from "../chess/coachSettingsContext";
 import { COLOR_NAME } from "../chess/pieces";
 import { useGameReview } from "../chess/review/useGameReview";
 import {
@@ -51,7 +52,11 @@ function boardSnapshotAtFen(fen: string): {
   return { rows, turn: g.turn(), kingInCheck };
 }
 
-function formatGameStatusText(status: GameStatus, botStatus: BotStatus): string {
+function formatGameStatusText(
+  status: GameStatus,
+  botStatus: BotStatus,
+  coachActive: boolean,
+): string {
   if (status.kind === "checkmate") {
     return `Xeque-mate. Vitória das ${COLOR_NAME[status.winner]}.`;
   }
@@ -65,7 +70,7 @@ function formatGameStatusText(status: GameStatus, botStatus: BotStatus): string 
     return "Carregando Stockfish...";
   }
   if (botStatus === "thinking") {
-    return "Stockfish pensando...";
+    return coachActive ? "Treinador pensando..." : "Stockfish pensando...";
   }
   if (status.check) {
     return `Xeque! Vez das ${COLOR_NAME[status.turn]}.`;
@@ -75,8 +80,10 @@ function formatGameStatusText(status: GameStatus, botStatus: BotStatus): string 
 
 export default function BoardPage({ gameOptions }: BoardPageProps) {
   const { soundEnabled, toggleSound, playSound } = useSound();
+  const { coachMoveDelayMs } = useCoachSettings();
   const chess = useChessGame({
     ...gameOptions,
+    coachMoveDelayMs: gameOptions?.coachMoveDelayMs ?? coachMoveDelayMs,
     onSound: (cue) => {
       playSound(cue);
       gameOptions?.onSound?.(cue);
@@ -204,7 +211,7 @@ export default function BoardPage({ gameOptions }: BoardPageProps) {
   ]);
 
   const over = status.kind !== "playing";
-  const statusText = formatGameStatusText(status, botStatus);
+  const statusText = formatGameStatusText(status, botStatus, coachActive);
 
   const pairs: { n: number; wIdx: number; bIdx?: number }[] = [];
   for (let i = 0; i < history.length; i += 2) {
@@ -252,10 +259,21 @@ export default function BoardPage({ gameOptions }: BoardPageProps) {
       ? review.plies[review.reviewPly - 1]
       : undefined;
 
-  const liveLastReviewed =
-    !review.reviewOpen && coachActive && history.length > 0
-      ? review.plies[history.length - 1]
-      : undefined;
+  // In live Coach Mode, show the latest evaluated ply's badge cleanly without flickering
+  // off the board during the brief ~250ms window when the Coach's reply is being analyzed.
+  const liveLastReviewed = useMemo(() => {
+    if (review.reviewOpen || !coachActive || history.length === 0) return undefined;
+    const latest = review.plies[history.length - 1];
+    if (latest) return latest;
+    if (history.length >= 2) {
+      const prev = review.plies[history.length - 2];
+      const latestMove = history[history.length - 1];
+      if (prev && prev.to !== latestMove.to && prev.to !== latestMove.from) {
+        return prev;
+      }
+    }
+    return undefined;
+  }, [coachActive, history, review.plies, review.reviewOpen]);
 
   const activeBadgeSource = reviewingReady ? currentReviewItem : liveLastReviewed;
   const badgeOverlay = activeBadgeSource
@@ -416,6 +434,8 @@ export default function BoardPage({ gameOptions }: BoardPageProps) {
                 {coachActive && status.kind !== "resigned" && (
                   <CoachCard
                     latestPly={review.latestCoachPly}
+                    latestBotPly={review.latestBotPly}
+                    isAnalyzing={review.isAnalyzingLive}
                     canRetry={chess.canUndo}
                     showBestArrow={review.coachShowBestArrow}
                     onToggleBestArrow={() =>

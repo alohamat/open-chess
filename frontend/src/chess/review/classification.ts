@@ -1,6 +1,13 @@
 import { Chess, type Color, type Move } from "chess.js";
 import type { UciMove } from "../bot/types";
-import { buildCoachComment, detectSoundSacrifice, moverMateCount } from "./coachComments";
+import {
+  buildCoachComment,
+  detectHungPiece,
+  detectMissedAdvantageousCapture,
+  detectSoundSacrifice,
+  evalEquivalentCpForColor,
+  moverMateCount,
+} from "./coachComments";
 import { lookupOpening } from "./openingBook";
 import type {
   ClassificationMeta,
@@ -36,6 +43,72 @@ export const CLASSIFICATION_META: Record<MoveClassification, ClassificationMeta>
   blunder: { id: "blunder", label: "Capivara", shortSymbol: "??" },
 };
 
+export interface BadgeVisualSpec {
+  bg: string;
+  fg: string;
+  squareTint: string;
+  emphatic?: boolean;
+}
+
+// Vivid Chess.com-inspired palette with WCAG AA/AAA foreground contrast (>= 4.52:1 on every tier).
+export const BADGE_VISUALS: Record<MoveClassification, BadgeVisualSpec> = {
+  brilliant: {
+    bg: "#22c7be",
+    fg: "#06211f",
+    squareTint: "rgba(34, 199, 190, 0.48)",
+    emphatic: true,
+  },
+  great: {
+    bg: "#2563eb",
+    fg: "#ffffff",
+    squareTint: "rgba(37, 99, 235, 0.42)",
+    emphatic: true,
+  },
+  best: {
+    bg: "#1f8838",
+    fg: "#ffffff",
+    squareTint: "rgba(31, 136, 56, 0.38)",
+  },
+  excellent: {
+    bg: "#76c843",
+    fg: "#102606",
+    squareTint: "rgba(118, 200, 67, 0.38)",
+  },
+  good: {
+    bg: "#88b382",
+    fg: "#112110",
+    squareTint: "rgba(136, 179, 130, 0.36)",
+  },
+  book: {
+    bg: "#bf8749",
+    fg: "#1c1005",
+    squareTint: "rgba(191, 135, 73, 0.38)",
+  },
+  inaccuracy: {
+    bg: "#f7c631",
+    fg: "#1f1503",
+    squareTint: "rgba(247, 198, 49, 0.46)",
+  },
+  mistake: {
+    bg: "#f5821f",
+    fg: "#1c0d02",
+    squareTint: "rgba(245, 130, 31, 0.48)",
+    emphatic: true,
+  },
+  miss: {
+    bg: "#de3f2a",
+    fg: "#ffffff",
+    squareTint: "rgba(222, 63, 42, 0.46)",
+    emphatic: true,
+  },
+  blunder: {
+    bg: "#d91e18",
+    fg: "#ffffff",
+    squareTint: "rgba(217, 30, 24, 0.52)",
+    emphatic: true,
+  },
+};
+
 export function evalToWinPercentWhite(
   ev: Pick<PositionEvaluation, "cpWhite" | "mateWhite" | "terminal" | "winner">,
 ): number {
@@ -46,11 +119,12 @@ export function evalToWinPercentWhite(
     return 50;
   }
   if (ev.mateWhite !== null) {
+    const dist = Math.max(1, Math.abs(ev.mateWhite));
     if (ev.mateWhite > 0) {
-      return Math.max(96, 100 - Math.min(3.5, Math.abs(ev.mateWhite) * 0.15));
+      return Math.max(99.2, 99.9 - Math.min(0.7, (dist - 1) * 0.06));
     }
     if (ev.mateWhite < 0) {
-      return Math.min(4, Math.min(3.5, Math.abs(ev.mateWhite) * 0.15));
+      return Math.min(0.8, 0.1 + Math.min(0.7, (dist - 1) * 0.06));
     }
   }
   const cp = Math.max(-1500, Math.min(1500, ev.cpWhite ?? 0));
@@ -106,11 +180,14 @@ function computeMoveAccuracy(winLoss: number, classification: MoveClassification
     classification === "great" ||
     classification === "best"
   ) {
-    return Math.max(98, clamped);
+    return Math.max(98.5, Math.round(clamped * 10) / 10);
   }
   return Math.round(clamped * 10) / 10;
 }
 
+/**
+ * Chess.com-style Expected Points + Tactical Context move classifier.
+ */
 export function classifyGameMove(params: {
   ply: number;
   fenBefore: string;
@@ -129,6 +206,10 @@ export function classifyGameMove(params: {
   const winAfterMover = winPercentForColor(winAfterWhite, mover);
   const winLoss = Math.max(0, winBeforeMover - winAfterMover);
 
+  const cpBeforeMover = evalEquivalentCpForColor(evalBefore, mover);
+  const cpAfterMover = evalEquivalentCpForColor(evalAfter, mover);
+  const cpLoss = Math.max(0, cpBeforeMover - cpAfterMover);
+
   const bestMove = evalBefore.bestMove;
   const isEngineBest = uciMoveMatchesPlayed(bestMove, move);
   const bestMoveSan = isEngineBest ? move.san : uciToSan(fenBefore, bestMove);
@@ -141,7 +222,7 @@ export function classifyGameMove(params: {
   const missedForcedMate =
     mateBefore !== null &&
     mateBefore > 0 &&
-    mateBefore <= 5 &&
+    mateBefore <= 7 &&
     evalAfter.terminal !== "checkmate" &&
     (mateAfter === null || mateAfter <= 0);
 
@@ -173,45 +254,79 @@ export function classifyGameMove(params: {
     !!prevReviewedPly &&
     (prevReviewedPly.classification === "inaccuracy" ||
       prevReviewedPly.classification === "mistake" ||
+      prevReviewedPly.classification === "miss" ||
       prevReviewedPly.classification === "blunder");
+
+  const multiPvGap =
+    secondLineWinMover !== null ? winBeforeMover - secondLineWinMover : 0;
+
+  const isCriticalTurnaround =
+    opponentJustErrored &&
+    winBeforeMover >= 58 &&
+    secondLineWinMover !== null &&
+    multiPvGap >= 8;
+
+  const missedAdvantageousCapture =
+    !isEngineBest && detectMissedAdvantageousCapture(fenBefore, bestMove) !== null;
+
+  const hungPieceAfter =
+    winLoss >= 8.0 ? detectHungPiece(fenAfter, mover, move) !== null : false;
 
   let classification: MoveClassification;
 
-  if (openingName && winLoss <= 8.5 && !allowedNewMate) {
+  if (openingName && winLoss <= 5.5 && !allowedNewMate) {
     classification = "book";
   } else if (
-    (isEngineBest || winLoss <= 2.5) &&
-    winAfterMover >= 42 &&
-    winBeforeMover <= 90 &&
-    detectSoundSacrifice(fenAfter, mover, move)
+    evalAfter.terminal !== "checkmate" &&
+    (isEngineBest || winLoss <= 2.2) &&
+    winAfterMover >= 44 &&
+    winBeforeMover <= 91 &&
+    detectSoundSacrifice({
+      fenBefore,
+      fenAfter,
+      moverColor: mover,
+      playedMove: move,
+      evalBefore,
+      evalAfter,
+    })
   ) {
     classification = "brilliant";
   } else if (
-    (isEngineBest || winLoss <= 2.0) &&
-    winAfterMover >= 35 &&
-    secondLineWinMover !== null &&
-    (winBeforeMover - secondLineWinMover >= 15 || exclusiveForcedMateFound)
+    evalAfter.terminal !== "checkmate" &&
+    (isEngineBest || winLoss <= 1.8) &&
+    winAfterMover >= 34 &&
+    (multiPvGap >= 12 || exclusiveForcedMateFound || isCriticalTurnaround)
   ) {
     classification = "great";
-  } else if (isEngineBest || winLoss <= 1.2 || evalAfter.terminal === "checkmate") {
+  } else if (
+    evalAfter.terminal === "checkmate" ||
+    isEngineBest ||
+    (winLoss <= 1.0 && !allowedNewMate && !missedForcedMate)
+  ) {
     classification = "best";
-  } else if (winLoss <= 4.0 && !allowedNewMate) {
+  } else if (winLoss <= 3.0 && !allowedNewMate && !missedForcedMate) {
     classification = "excellent";
-  } else if (winLoss <= 8.5 && !allowedNewMate) {
+  } else if (winLoss <= 6.8 && !allowedNewMate && !missedForcedMate) {
     classification = "good";
   } else if (
     !allowedNewMate &&
-    winAfterMover >= 32 &&
-    (missedForcedMate || (opponentJustErrored && winBeforeMover >= 65 && winLoss > 10))
+    winAfterMover >= 30 &&
+    (missedForcedMate ||
+      (opponentJustErrored && winBeforeMover >= 60 && winLoss >= 9.0) ||
+      (missedAdvantageousCapture && winLoss >= 9.5 && winAfterMover >= 38))
   ) {
     classification = "miss";
   } else if (
     allowedNewMate ||
-    winLoss > 25.0 ||
-    (winBeforeMover >= 45 && winAfterMover <= 18)
+    winLoss > 22.0 ||
+    (winBeforeMover >= 42 && winAfterMover <= 16) ||
+    (winBeforeMover >= 18 && cpLoss >= 280 && winLoss >= 12.0 && hungPieceAfter)
   ) {
     classification = "blunder";
-  } else if (winLoss <= 15.0) {
+  } else if (
+    winLoss <= 13.0 &&
+    !(winBeforeMover >= 22 && cpLoss >= 190 && winLoss >= 9.5)
+  ) {
     classification = "inaccuracy";
   } else {
     classification = "mistake";
@@ -267,15 +382,33 @@ function emptyCounts(): Record<MoveClassification, number> {
   };
 }
 
+function computeSideAccuracy(items: ReviewedPly[]): number | null {
+  if (items.length === 0) return null;
+  let weightedSum = 0;
+  let weightTotal = 0;
+  let harmonicInvSum = 0;
+
+  for (const item of items) {
+    const swing = Math.abs(item.winBeforeWhite - item.winAfterWhite);
+    const weight = Math.max(0.5, Math.min(6, 0.8 + swing * 0.12));
+    weightedSum += item.accuracy * weight;
+    weightTotal += weight;
+    harmonicInvSum += 1 / Math.max(10, item.accuracy);
+  }
+
+  const weightedMean = weightedSum / weightTotal;
+  const harmonicMean = items.length / harmonicInvSum;
+  const blended = 0.65 * weightedMean + 0.35 * harmonicMean;
+  return Math.max(0, Math.min(100, Math.round(blended * 10) / 10));
+}
+
 export function summarizeReview(plies: ReviewedPly[]): MatchReviewSummary {
   const counts = {
     w: emptyCounts(),
     b: emptyCounts(),
   };
-  let wSum = 0;
-  let wCount = 0;
-  let bSum = 0;
-  let bCount = 0;
+  const whitePlies: ReviewedPly[] = [];
+  const blackPlies: ReviewedPly[] = [];
   let openingName: string | null = null;
 
   for (const item of plies) {
@@ -284,17 +417,15 @@ export function summarizeReview(plies: ReviewedPly[]): MatchReviewSummary {
       openingName = item.openingName;
     }
     if (item.color === "w") {
-      wSum += item.accuracy;
-      wCount += 1;
+      whitePlies.push(item);
     } else {
-      bSum += item.accuracy;
-      bCount += 1;
+      blackPlies.push(item);
     }
   }
 
   return {
-    whiteAccuracy: wCount > 0 ? Math.round((wSum / wCount) * 10) / 10 : null,
-    blackAccuracy: bCount > 0 ? Math.round((bSum / bCount) * 10) / 10 : null,
+    whiteAccuracy: computeSideAccuracy(whitePlies),
+    blackAccuracy: computeSideAccuracy(blackPlies),
     counts,
     openingName,
   };

@@ -1,5 +1,6 @@
 import type { Move, Square } from "chess.js";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { BADGE_VISUALS, CLASSIFICATION_META } from "../chess/review/classification";
 import type { MoveClassification } from "../chess/review/types";
 import type { BoardCell, PendingPromotion, PromotionPiece } from "../chess/useChessGame";
 import { COLOR_NAME, PIECE_NAME, glyph } from "../chess/pieces";
@@ -117,7 +118,9 @@ export default function Board({
   const targetMap = new Map(targets.map((m) => [m.to, m]));
 
   // Position changed (move, undo, reset): selection is stale.
-  const positionKey = rows.map((r) => r.map((c) => (c.piece ? c.piece.color + c.piece.type : "-")).join("")).join("/");
+  const positionKey = rows
+    .map((r) => r.map((c) => (c.piece ? c.piece.color + c.piece.type : "-")).join(""))
+    .join("/");
   const [seenKey, setSeenKey] = useState(positionKey);
   if (seenKey !== positionKey) {
     setSeenKey(positionKey);
@@ -152,20 +155,20 @@ export default function Board({
   );
 
   const press = (sq: Square, wasSelected: boolean) => {
-      if (selected && selected !== sq && targetMap.has(sq)) {
-        attempt(selected, sq);
-        return;
+    if (selected && selected !== sq && targetMap.has(sq)) {
+      attempt(selected, sq);
+      return;
+    }
+    const piece = cellAt(sq).piece;
+    if (piece && piece.color === turn) {
+      setSelected(wasSelected ? null : sq);
+    } else {
+      if (selected && !targetMap.has(sq)) {
+        setRejected(sq);
+        onIllegalMove?.();
       }
-      const piece = cellAt(sq).piece;
-      if (piece && piece.color === turn) {
-        setSelected(wasSelected ? null : sq);
-      } else {
-        if (selected && !targetMap.has(sq)) {
-          setRejected(sq);
-          onIllegalMove?.();
-        }
-        setSelected(null);
-      }
+      setSelected(null);
+    }
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -206,7 +209,8 @@ export default function Board({
     const onMoveEvt = (e: PointerEvent) => {
       const d = dragRef.current;
       if (!d) return;
-      const moved = d.moved || Math.hypot(e.clientX - d.startX, e.clientY - d.startY) > DRAG_THRESHOLD;
+      const moved =
+        d.moved || Math.hypot(e.clientX - d.startX, e.clientY - d.startY) > DRAG_THRESHOLD;
       const next = { ...d, x: e.clientX, y: e.clientY, moved };
       dragRef.current = next;
       setDrag(next);
@@ -265,14 +269,16 @@ export default function Board({
     ? buildArrowPolygonPoints(bestMoveArrow.from, bestMoveArrow.to, flipped)
     : null;
   const badgePos = badgeOverlay ? squareBoardCoords(badgeOverlay.square, flipped) : null;
+  const badgeVisual = badgeOverlay ? BADGE_VISUALS[badgeOverlay.classification] : null;
+  const badgeMeta = badgeOverlay ? CLASSIFICATION_META[badgeOverlay.classification] : null;
 
   return (
-    <div className="relative w-full">
+    <div className="relative aspect-square w-full">
       <div
         ref={boardRef}
         role="grid"
         aria-label="Tabuleiro de xadrez"
-        className="board relative grid aspect-square w-full grid-cols-8 overflow-hidden rounded-sm border-4 border-line shadow-[0_6px_0_0_rgba(43,33,24,0.25)] select-none"
+        className="board relative grid h-full w-full grid-cols-8 overflow-hidden rounded-sm border-4 border-line shadow-[0_6px_0_0_rgba(43,33,24,0.25)] select-none"
         onPointerDown={handlePointerDown}
         onKeyDown={handleKeyDown}
       >
@@ -289,13 +295,16 @@ export default function Board({
                 const target = targetMap.get(sq);
                 const isCapture = !!target && (!!cell.piece || target.flags.includes("e"));
                 const isLast = lastMove?.from === sq || lastMove?.to === sq;
+                const hasBadgeTint = badgeOverlay?.square === sq && badgeVisual !== null;
                 const isCheck = kingInCheck === sq;
                 const isRejected = rejected === sq;
                 const isDragSource = drag?.moved && drag.from === sq;
                 const ownPiece = !!cell.piece && cell.piece.color === turn && interactive;
                 const label = [
                   sq,
-                  cell.piece ? `${PIECE_NAME[cell.piece.type]} ${COLOR_NAME[cell.piece.color]}` : "vazio",
+                  cell.piece
+                    ? `${PIECE_NAME[cell.piece.type]} ${COLOR_NAME[cell.piece.color]}`
+                    : "vazio",
                   isSelected ? "selecionada" : "",
                   target ? (isCapture ? "captura possível" : "destino possível") : "",
                   isCheck ? "rei em xeque" : "",
@@ -326,7 +335,15 @@ export default function Board({
                         isRejected ? "animate-[reject_0.45s_ease-in-out]" : "",
                       ].join(" ")}
                     >
-                      {isLast && <span aria-hidden className="absolute inset-0 bg-[#e8c13a]/55" />}
+                      {hasBadgeTint ? (
+                        <span
+                          aria-hidden
+                          style={{ backgroundColor: badgeVisual.squareTint }}
+                          className="absolute inset-0"
+                        />
+                      ) : (
+                        isLast && <span aria-hidden className="absolute inset-0 bg-[#e8c13a]/55" />
+                      )}
                       {isCheck && (
                         <span
                           aria-hidden
@@ -334,13 +351,22 @@ export default function Board({
                         />
                       )}
                       {isSelected && (
-                        <span aria-hidden className="absolute inset-0 bg-[#3f7d4a]/55 ring-4 ring-inset ring-[#1f4d2b]" />
+                        <span
+                          aria-hidden
+                          className="absolute inset-0 bg-[#3f7d4a]/55 ring-4 ring-inset ring-[#1f4d2b]"
+                        />
                       )}
                       {target && !isCapture && (
-                        <span aria-hidden className="absolute h-[28%] w-[28%] rounded-full bg-black/40" />
+                        <span
+                          aria-hidden
+                          className="absolute h-[28%] w-[28%] rounded-full bg-black/40"
+                        />
                       )}
                       {target && isCapture && (
-                        <span aria-hidden className="absolute inset-[3%] rounded-full border-[5px] border-black/45" />
+                        <span
+                          aria-hidden
+                          className="absolute inset-[3%] rounded-full border-[5px] border-black/45"
+                        />
                       )}
                       {showRank && (
                         <span
@@ -394,16 +420,23 @@ export default function Board({
             />
           </svg>
         )}
+      </div>
 
-        {badgeOverlay && badgePos && (
+      {badgeOverlay && badgePos && badgeVisual && badgeMeta && (
+        <div
+          key={`${badgeOverlay.square}:${badgeOverlay.classification}`}
+          style={{
+            left: `${badgePos.col * 12.5}%`,
+            top: `${badgePos.row * 12.5}%`,
+            width: "12.5%",
+            height: "12.5%",
+          }}
+          className="pointer-events-none absolute z-30"
+        >
           <div
-            style={{
-              left: `${badgePos.col * 12.5}%`,
-              top: `${badgePos.row * 12.5}%`,
-              width: "12.5%",
-              height: "12.5%",
-            }}
-            className="pointer-events-none absolute z-30 flex items-start justify-end p-[4%]"
+            className={`absolute flex h-full w-full items-start justify-end ${
+              badgePos.row === 0 ? "-top-[6%]" : "-top-[14%]"
+            } ${badgePos.col === 7 ? "-right-[6%]" : "-right-[14%]"}`}
           >
             <ClassificationBadge
               classification={badgeOverlay.classification}
@@ -412,8 +445,24 @@ export default function Board({
               testId="board-move-badge"
             />
           </div>
-        )}
-      </div>
+
+          <span
+            aria-hidden="true"
+            style={{ backgroundColor: badgeVisual.bg, color: badgeVisual.fg }}
+            className={`absolute z-30 rounded-full border-[1.5px] border-[#1a120a] px-1.5 py-0.5 text-[9.5px] leading-none font-extrabold whitespace-nowrap shadow-[0_0_0_1.5px_#fffaf0,0_2px_6px_rgba(0,0,0,0.45)] animate-[badge-pop_0.28s_cubic-bezier(0.22,1,0.36,1)] sm:text-[11px] ${
+              badgePos.row === 7 ? "bottom-[3%]" : "-bottom-[11%]"
+            } ${
+              badgePos.col === 0
+                ? "left-0"
+                : badgePos.col === 7
+                  ? "right-0"
+                  : "left-1/2 -translate-x-1/2"
+            }`}
+          >
+            {badgeMeta.label}
+          </span>
+        </div>
+      )}
 
       {drag && dragPiece && (
         <span
@@ -438,7 +487,3 @@ export default function Board({
     </div>
   );
 }
-
-
-
-
