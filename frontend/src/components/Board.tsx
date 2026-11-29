@@ -1,0 +1,336 @@
+import type { Move, Square } from "chess.js";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { BoardCell, PendingPromotion, PromotionPiece } from "../chess/useChessGame";
+import { COLOR_NAME, PIECE_NAME, glyph } from "../chess/pieces";
+import PromotionDialog from "./PromotionDialog";
+
+interface BoardProps {
+  rows: BoardCell[][];
+  turn: "w" | "b";
+  flipped: boolean;
+  interactive: boolean;
+  lastMove: Move | null;
+  kingInCheck: Square | null;
+  pending: PendingPromotion | null;
+  legalTargets: (from: Square) => Move[];
+  onMove: (from: Square, to: Square) => boolean;
+  onPromote: (piece: PromotionPiece) => void;
+  onCancelPromotion: () => void;
+}
+
+interface DragState {
+  from: Square;
+  startX: number;
+  startY: number;
+  x: number;
+  y: number;
+  moved: boolean;
+  wasSelected: boolean;
+  size: number;
+}
+
+const DRAG_THRESHOLD = 5;
+
+function squareFromPoint(x: number, y: number): Square | null {
+  const el = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-square]");
+  return (el?.dataset.square as Square | undefined) ?? null;
+}
+
+export default function Board({
+  rows,
+  turn,
+  flipped,
+  interactive,
+  lastMove,
+  kingInCheck,
+  pending,
+  legalTargets,
+  onMove,
+  onPromote,
+  onCancelPromotion,
+}: BoardProps) {
+  const [selected, setSelected] = useState<Square | null>(null);
+  const [focusSq, setFocusSq] = useState<Square>("e2");
+  const [drag, setDrag] = useState<DragState | null>(null);
+  const [rejected, setRejected] = useState<Square | null>(null);
+  const boardRef = useRef<HTMLDivElement>(null);
+  const dragRef = useRef<DragState | null>(null);
+
+  const targets = selected ? legalTargets(selected) : [];
+  const targetMap = new Map(targets.map((m) => [m.to, m]));
+
+  // Position changed (move, undo, reset): selection is stale.
+  const positionKey = rows.map((r) => r.map((c) => (c.piece ? c.piece.color + c.piece.type : "-")).join("")).join("/");
+  const [seenKey, setSeenKey] = useState(positionKey);
+  if (seenKey !== positionKey) {
+    setSeenKey(positionKey);
+    setSelected(null);
+  }
+
+  useEffect(() => {
+    if (!rejected) return;
+    const t = window.setTimeout(() => setRejected(null), 450);
+    return () => window.clearTimeout(t);
+  }, [rejected]);
+
+  const cellAt = useCallback(
+    (sq: Square) => {
+      const file = sq.charCodeAt(0) - 97;
+      const rank = 8 - Number(sq[1]);
+      return rows[rank][file];
+    },
+    [rows],
+  );
+
+  const attempt = useCallback(
+    (from: Square, to: Square) => {
+      const ok = onMove(from, to);
+      if (!ok) setRejected(to);
+      return ok;
+    },
+    [onMove],
+  );
+
+  const press = (sq: Square, wasSelected: boolean) => {
+      if (selected && selected !== sq && targetMap.has(sq)) {
+        attempt(selected, sq);
+        return;
+      }
+      const piece = cellAt(sq).piece;
+      if (piece && piece.color === turn) {
+        setSelected(wasSelected ? null : sq);
+      } else {
+        if (selected && !targetMap.has(sq)) setRejected(sq);
+        setSelected(null);
+      }
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!interactive || pending || e.button !== 0) return;
+    const btn = (e.target as HTMLElement).closest<HTMLElement>("[data-square]");
+    if (!btn) return;
+    const sq = btn.dataset.square as Square;
+    setFocusSq(sq);
+    const piece = cellAt(sq).piece;
+    const own = !!piece && piece.color === turn;
+    if (selected && selected !== sq && targetMap.has(sq)) {
+      attempt(selected, sq);
+      e.preventDefault();
+      return;
+    }
+    if (!own) {
+      press(sq, false);
+      return;
+    }
+    const rect = btn.getBoundingClientRect();
+    const next: DragState = {
+      from: sq,
+      startX: e.clientX,
+      startY: e.clientY,
+      x: e.clientX,
+      y: e.clientY,
+      moved: false,
+      wasSelected: selected === sq,
+      size: rect.width,
+    };
+    dragRef.current = next;
+    setDrag(next);
+    setSelected(sq);
+  };
+
+  useEffect(() => {
+    if (!drag) return;
+    const onMoveEvt = (e: PointerEvent) => {
+      const d = dragRef.current;
+      if (!d) return;
+      const moved = d.moved || Math.hypot(e.clientX - d.startX, e.clientY - d.startY) > DRAG_THRESHOLD;
+      const next = { ...d, x: e.clientX, y: e.clientY, moved };
+      dragRef.current = next;
+      setDrag(next);
+    };
+    const finish = (e: PointerEvent) => {
+      const d = dragRef.current;
+      dragRef.current = null;
+      setDrag(null);
+      if (!d) return;
+      if (!d.moved) {
+        if (d.wasSelected) setSelected(null);
+        return;
+      }
+      const to = squareFromPoint(e.clientX, e.clientY);
+      if (to && to !== d.from) attempt(d.from, to);
+    };
+    const cancel = () => {
+      dragRef.current = null;
+      setDrag(null);
+    };
+    window.addEventListener("pointermove", onMoveEvt);
+    window.addEventListener("pointerup", finish);
+    window.addEventListener("pointercancel", cancel);
+    return () => {
+      window.removeEventListener("pointermove", onMoveEvt);
+      window.removeEventListener("pointerup", finish);
+      window.removeEventListener("pointercancel", cancel);
+    };
+  }, [drag !== null, attempt]); // eslint-disable-line
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const deltas: Record<string, [number, number]> = {
+      ArrowLeft: [-1, 0],
+      ArrowRight: [1, 0],
+      ArrowUp: [0, 1],
+      ArrowDown: [0, -1],
+    };
+    if (e.key === "Escape") {
+      setSelected(null);
+      return;
+    }
+    const delta = deltas[e.key];
+    if (!delta) return;
+    e.preventDefault();
+    const sign = flipped ? -1 : 1;
+    const file = Math.min(7, Math.max(0, focusSq.charCodeAt(0) - 97 + delta[0] * sign));
+    const rank = Math.min(8, Math.max(1, Number(focusSq[1]) + delta[1] * sign));
+    const next = `${"abcdefgh"[file]}${rank}` as Square;
+    setFocusSq(next);
+    boardRef.current?.querySelector<HTMLElement>(`[data-square="${next}"]`)?.focus();
+  };
+
+  const rankOrder = flipped ? [...rows].reverse() : rows;
+  const dragPiece = drag?.moved ? cellAt(drag.from).piece : null;
+
+  return (
+    <div className="relative w-full">
+      <div
+        ref={boardRef}
+        role="grid"
+        aria-label="Tabuleiro de xadrez"
+        className="board grid aspect-square w-full grid-cols-8 overflow-hidden rounded-sm border-4 border-ink shadow-[0_6px_0_0_rgba(43,33,24,0.25)] select-none"
+        onPointerDown={handlePointerDown}
+        onKeyDown={handleKeyDown}
+      >
+        {rankOrder.map((row, ri) => {
+          const cells = flipped ? [...row].reverse() : row;
+          return (
+            <div role="row" key={ri} className="contents">
+              {cells.map((cell, ci) => {
+                const sq = cell.square;
+                const fileIdx = sq.charCodeAt(0) - 97;
+                const rankNum = Number(sq[1]);
+                const isDark = (fileIdx + rankNum) % 2 === 0;
+                const isSelected = selected === sq;
+                const target = targetMap.get(sq);
+                const isCapture = !!target && (!!cell.piece || target.flags.includes("e"));
+                const isLast = lastMove?.from === sq || lastMove?.to === sq;
+                const isCheck = kingInCheck === sq;
+                const isRejected = rejected === sq;
+                const isDragSource = drag?.moved && drag.from === sq;
+                const ownPiece = !!cell.piece && cell.piece.color === turn && interactive;
+                const label = [
+                  sq,
+                  cell.piece ? `${PIECE_NAME[cell.piece.type]} ${COLOR_NAME[cell.piece.color]}` : "vazio",
+                  isSelected ? "selecionada" : "",
+                  target ? (isCapture ? "captura possÃ­vel" : "destino possÃ­vel") : "",
+                  isCheck ? "rei em xeque" : "",
+                ]
+                  .filter(Boolean)
+                  .join(", ");
+                const showFile = ri === 7;
+                const showRank = ci === 0;
+
+                return (
+                  <div role="gridcell" key={sq} className="contents">
+                    <button
+                      type="button"
+                      data-square={sq}
+                      aria-label={label}
+                      aria-pressed={isSelected}
+                      tabIndex={focusSq === sq ? 0 : -1}
+                      disabled={!interactive}
+                      onFocus={() => setFocusSq(sq)}
+                      onClick={(e) => {
+                        if (e.detail === 0 && interactive && !pending) press(sq, isSelected);
+                      }}
+                      style={ownPiece ? { touchAction: "none" } : undefined}
+                      className={[
+                        "relative flex aspect-square min-w-0 items-center justify-center p-0 focus-visible:z-10 focus-visible:outline-offset-[-4px]",
+                        isDark ? "bg-sq-dark" : "bg-sq-light",
+                        ownPiece && !drag?.moved ? "cursor-grab" : "",
+                        isRejected ? "animate-[reject_0.45s_ease-in-out]" : "",
+                      ].join(" ")}
+                    >
+                      {isLast && <span aria-hidden className="absolute inset-0 bg-[#e8c13a]/55" />}
+                      {isCheck && (
+                        <span
+                          aria-hidden
+                          className="absolute inset-0 bg-[radial-gradient(circle,#c8321f_0%,#c8321f99_45%,transparent_72%)]"
+                        />
+                      )}
+                      {isSelected && (
+                        <span aria-hidden className="absolute inset-0 bg-[#3f7d4a]/55 ring-4 ring-inset ring-[#1f4d2b]" />
+                      )}
+                      {target && !isCapture && (
+                        <span aria-hidden className="absolute h-[28%] w-[28%] rounded-full bg-ink/45" />
+                      )}
+                      {target && isCapture && (
+                        <span aria-hidden className="absolute inset-[3%] rounded-full border-[5px] border-ink/55" />
+                      )}
+                      {showRank && (
+                        <span
+                          aria-hidden
+                          className={`absolute top-0.5 left-1 text-[clamp(0.55rem,2.4cqw,0.8rem)] leading-none font-bold ${isDark ? "text-sq-light" : "text-[#6b4a2e]"}`}
+                        >
+                          {rankNum}
+                        </span>
+                      )}
+                      {showFile && (
+                        <span
+                          aria-hidden
+                          className={`absolute right-1 bottom-0.5 text-[clamp(0.55rem,2.4cqw,0.8rem)] leading-none font-bold ${isDark ? "text-sq-light" : "text-[#6b4a2e]"}`}
+                        >
+                          {sq[0]}
+                        </span>
+                      )}
+                      {cell.piece && (
+                        <span
+                          aria-hidden
+                          className={`piece relative ${cell.piece.color === "w" ? "piece-w" : "piece-b"} ${isDragSource ? "opacity-30" : ""}`}
+                        >
+                          {glyph(cell.piece.type)}
+                        </span>
+                      )}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          );
+        })}
+      </div>
+
+      {drag && dragPiece && (
+        <span
+          aria-hidden
+          className={`piece ${dragPiece.color === "w" ? "piece-w" : "piece-b"} pointer-events-none fixed z-50 flex items-center justify-center`}
+          style={{
+            left: drag.x - drag.size / 2,
+            top: drag.y - drag.size / 2,
+            width: drag.size,
+            height: drag.size,
+            fontSize: drag.size * 0.84,
+            cursor: "grabbing",
+          }}
+        >
+          {glyph(dragPiece.type)}
+        </span>
+      )}
+
+      {pending && (
+        <PromotionDialog color={turn} onChoose={onPromote} onCancel={onCancelPromotion} />
+      )}
+    </div>
+  );
+}
+
+
+
