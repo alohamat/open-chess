@@ -88,11 +88,13 @@ function createNodeStockfishTransport(): UciTransport {
 }
 
 describe("bot engine helpers", () => {
-  it("clamps Elo to [1320, 3190] rounded to step 10 and scales movetime from 350ms to 800ms", () => {
-    expect(clampBotElo(900)).toBe(1320);
+  it("clamps Elo to [400, 3190] rounded to step 10 and scales movetime", () => {
+    expect(clampBotElo(200)).toBe(400);
+    expect(clampBotElo(900)).toBe(900);
     expect(clampBotElo(3500)).toBe(3190);
     expect(clampBotElo(1704)).toBe(1700);
     expect(clampBotElo(1706)).toBe(1710);
+    expect(movetimeForDifficulty({ mode: "elo", elo: 400 })).toBe(80);
     expect(movetimeForDifficulty({ mode: "elo", elo: 1320 })).toBe(350);
     expect(movetimeForDifficulty({ mode: "elo", elo: 3190 })).toBe(800);
     expect(movetimeForDifficulty({ mode: "max" })).toBe(800);
@@ -143,8 +145,10 @@ describe("StockfishEngine UCI state machine", () => {
 
     expect(transport.sent).toEqual([
       "uci",
+      "setoption name Skill Level value 20",
       "setoption name UCI_LimitStrength value true",
       "setoption name UCI_Elo value 1700",
+      "setoption name MultiPV value 1",
       "isready",
     ]);
 
@@ -152,8 +156,10 @@ describe("StockfishEngine UCI state machine", () => {
 
     expect(transport.sent).toEqual([
       "uci",
+      "setoption name Skill Level value 20",
       "setoption name UCI_LimitStrength value true",
       "setoption name UCI_Elo value 1700",
+      "setoption name MultiPV value 1",
       "isready",
       `position fen ${startFen}`,
       "go movetime 400",

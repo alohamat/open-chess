@@ -1,11 +1,12 @@
 import type { Square } from "chess.js";
 import type { PromotionPiece } from "../useChessGame";
 
-export const MIN_BOT_ELO = 1320;
+export const MIN_BOT_ELO = 400;
+export const STOCKFISH_NATIVE_MIN_ELO = 1320;
 export const MAX_BOT_ELO = 3190;
 export const ELO_STEP = 10;
 export const DEFAULT_BOT_ELO = 1700;
-export const ELO_PRESETS = [1350, 1700, 2200] as const;
+export const ELO_PRESETS = [600, 1000, 1350, 1700, 2200] as const;
 
 export type BotDifficulty =
   | { mode: "elo"; elo: number }

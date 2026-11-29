@@ -3,6 +3,7 @@ import type { PromotionPiece } from "../useChessGame";
 import {
   MAX_BOT_ELO,
   MIN_BOT_ELO,
+  STOCKFISH_NATIVE_MIN_ELO,
   clampBotElo,
   type BotDifficulty,
   type BotEngine,
@@ -13,17 +14,26 @@ import {
 
 const MIN_MOVETIME_MS = 350;
 const MAX_MOVETIME_MS = 800;
+const LOW_ELO_MULTIPV = 6;
 const PROMO_SET = new Set<PromotionPiece>(["q", "r", "b", "n"]);
+
+function isLowEloDifficulty(difficulty: BotDifficulty): boolean {
+  return difficulty.mode === "elo" && clampBotElo(difficulty.elo) < STOCKFISH_NATIVE_MIN_ELO;
+}
 
 export function movetimeForDifficulty(difficulty: BotDifficulty): number {
   if (difficulty.mode === "max") return MAX_MOVETIME_MS;
   const elo = clampBotElo(difficulty.elo);
-  const ratio = (elo - MIN_BOT_ELO) / (MAX_BOT_ELO - MIN_BOT_ELO);
+  if (elo < STOCKFISH_NATIVE_MIN_ELO) {
+    const lowRatio = (elo - MIN_BOT_ELO) / (STOCKFISH_NATIVE_MIN_ELO - MIN_BOT_ELO);
+    return Math.round(80 + lowRatio * 170);
+  }
+  const ratio = (elo - STOCKFISH_NATIVE_MIN_ELO) / (MAX_BOT_ELO - STOCKFISH_NATIVE_MIN_ELO);
   return Math.round(MIN_MOVETIME_MS + ratio * (MAX_MOVETIME_MS - MIN_MOVETIME_MS));
 }
 
-export function parseUciBestMove(line: string): UciMove | null {
-  const match = /^bestmove\s+([a-h][1-8])([a-h][1-8])([qrbn])?(?:\s|$)/.exec(line.trim());
+function parseUciMoveToken(token: string): UciMove | null {
+  const match = /^([a-h][1-8])([a-h][1-8])([qrbn])?$/.exec(token);
   if (!match) return null;
   const from = match[1] as Square;
   const to = match[2] as Square;
@@ -32,6 +42,56 @@ export function parseUciBestMove(line: string): UciMove | null {
     return { from, to, promotion: promo };
   }
   return { from, to };
+}
+
+export function parseUciBestMove(line: string): UciMove | null {
+  const match = /^bestmove\s+(\S+)(?:\s|$)/.exec(line.trim());
+  return match ? parseUciMoveToken(match[1]) : null;
+}
+
+function parseMultiPvInfo(line: string): { pvIndex: number; move: UciMove } | null {
+  const pvMatch = /\bmultipv\s+(\d+)\b/.exec(line);
+  const moveMatch = /\bpv\s+([a-h][1-8][a-h][1-8][qrbn]?)(?:\s|$)/.exec(line);
+  if (!pvMatch || !moveMatch) return null;
+  const move = parseUciMoveToken(moveMatch[1]);
+  if (!move) return null;
+  return { pvIndex: Number(pvMatch[1]), move };
+}
+
+function pickLowEloMove(
+  elo: number,
+  candidates: Map<number, UciMove>,
+  fallback: UciMove,
+  fen: string,
+  rng: () => number = Math.random,
+): UciMove {
+  if (elo <= 800) {
+    const blunderChance = (1 - (elo - MIN_BOT_ELO) / (800 - MIN_BOT_ELO)) * 0.25;
+    if (rng() < blunderChance) {
+      const legal = new Chess(fen).moves({ verbose: true });
+      if (legal.length > 0) {
+        const picked = legal[Math.floor(rng() * legal.length)];
+        return {
+          from: picked.from,
+          to: picked.to,
+          ...(picked.promotion ? { promotion: picked.promotion as PromotionPiece } : {}),
+        };
+      }
+    }
+  }
+
+  if (candidates.size <= 1) return fallback;
+  const sorted = [...candidates.entries()].sort((a, b) => a[0] - b[0]).map(([, m]) => m);
+  const t = (elo - MIN_BOT_ELO) / (STOCKFISH_NATIVE_MIN_ELO - MIN_BOT_ELO);
+  const decay = 0.25 + t * 1.4;
+  const weights = sorted.map((_, idx) => Math.exp(-idx * decay));
+  const total = weights.reduce((acc, w) => acc + w, 0);
+  let r = rng() * total;
+  for (let i = 0; i < sorted.length; i++) {
+    r -= weights[i];
+    if (r <= 0) return sorted[i];
+  }
+  return sorted[0];
 }
 
 export function createWorkerTransport(workerUrl?: string): UciTransport {
@@ -79,6 +139,7 @@ interface SearchJob {
   resolve: (move: UciMove) => void;
   reject: (err: Error) => void;
   cleanupAbort: () => void;
+  multiPvCandidates: Map<number, UciMove>;
 }
 
 type EnginePhase = "idle" | "waiting_uciok" | "waiting_readyok" | "searching" | "draining_stop";
@@ -120,10 +181,17 @@ export function createStockfishEngine(
     }
     if (job.req.difficulty.mode === "max") {
       transport.postMessage("setoption name UCI_LimitStrength value false");
+      transport.postMessage("setoption name MultiPV value 1");
+    } else if (isLowEloDifficulty(job.req.difficulty)) {
+      transport.postMessage("setoption name UCI_LimitStrength value false");
+      transport.postMessage("setoption name Skill Level value 0");
+      transport.postMessage(`setoption name MultiPV value ${LOW_ELO_MULTIPV}`);
     } else {
       const elo = clampBotElo(job.req.difficulty.elo);
+      transport.postMessage("setoption name Skill Level value 20");
       transport.postMessage("setoption name UCI_LimitStrength value true");
       transport.postMessage(`setoption name UCI_Elo value ${elo}`);
+      transport.postMessage("setoption name MultiPV value 1");
     }
     transport.postMessage("isready");
     phase = "waiting_readyok";
@@ -158,8 +226,29 @@ export function createStockfishEngine(
         }
         const ms = activeJob.req.movetimeMs ?? movetimeForDifficulty(activeJob.req.difficulty);
         transport.postMessage(`position fen ${activeJob.req.fen}`);
-        transport.postMessage(`go movetime ${ms}`);
+        if (
+          activeJob.req.difficulty.mode === "elo" &&
+          isLowEloDifficulty(activeJob.req.difficulty)
+        ) {
+          const depth = clampBotElo(activeJob.req.difficulty.elo) <= 750 ? 1 : 2;
+          transport.postMessage(`go depth ${depth} movetime ${ms}`);
+        } else {
+          transport.postMessage(`go movetime ${ms}`);
+        }
         phase = "searching";
+        continue;
+      }
+
+      if (phase === "searching" && activeJob && line.startsWith("info ")) {
+        if (
+          activeJob.req.difficulty.mode === "elo" &&
+          isLowEloDifficulty(activeJob.req.difficulty)
+        ) {
+          const parsed = parseMultiPvInfo(line);
+          if (parsed) {
+            activeJob.multiPvCandidates.set(parsed.pvIndex, parsed.move);
+          }
+        }
         continue;
       }
 
@@ -176,7 +265,18 @@ export function createStockfishEngine(
           phase = "idle";
           if (job) {
             job.cleanupAbort();
-            const move = parseUciBestMove(line);
+            const bestMove = parseUciBestMove(line);
+            const move =
+              bestMove &&
+              job.req.difficulty.mode === "elo" &&
+              isLowEloDifficulty(job.req.difficulty)
+                ? pickLowEloMove(
+                    clampBotElo(job.req.difficulty.elo),
+                    job.multiPvCandidates,
+                    bestMove,
+                    job.req.fen,
+                  )
+                : bestMove;
             if (!move) {
               job.reject(new Error("Stockfish não retornou lance legal para esta posição."));
             } else {
@@ -277,6 +377,7 @@ export function createStockfishEngine(
           resolve,
           reject,
           cleanupAbort: () => {},
+          multiPvCandidates: new Map(),
         };
         if (req.signal) {
           const onAbort = () => abortJob(job);
