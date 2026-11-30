@@ -3,8 +3,9 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { BADGE_VISUALS, CLASSIFICATION_META } from "../chess/review/classification";
 import type { MoveClassification } from "../chess/review/types";
 import type { BoardCell, PendingPromotion, PromotionPiece } from "../chess/useChessGame";
-import { COLOR_NAME, PIECE_NAME, glyph } from "../chess/pieces";
+import { COLOR_NAME, PIECE_NAME } from "../chess/pieces";
 import ClassificationBadge from "./ClassificationBadge";
+import PieceIcon from "./PieceIcon";
 import PromotionDialog from "./PromotionDialog";
 
 interface BoardProps {
@@ -648,9 +649,9 @@ export default function Board({
                                   }
                                 : undefined
                             }
-                            className={`piece relative ${cell.piece.color === "w" ? "piece-w" : "piece-b"} ${isDragSource ? "opacity-30" : ""} ${animOffset ? "z-20" : ""}`}
+                            className={`piece relative flex size-[86%] items-center justify-center ${cell.piece.color === "w" ? "piece-w" : "piece-b"} ${isDragSource ? "opacity-30" : ""} ${animOffset ? "z-20" : ""}`}
                           >
-                            {glyph(cell.piece.type)}
+                            <PieceIcon type={cell.piece.type} color={cell.piece.color} />
                           </span>
                         );
                       })()}
@@ -775,11 +776,10 @@ export default function Board({
             top: drag.y - drag.size / 2,
             width: drag.size,
             height: drag.size,
-            fontSize: drag.size * 0.84,
             cursor: "grabbing",
           }}
         >
-          {glyph(dragPiece.type)}
+          <PieceIcon type={dragPiece.type} color={dragPiece.color} className="size-[86%]" />
         </span>
       )}
 

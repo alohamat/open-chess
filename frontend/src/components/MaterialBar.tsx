@@ -1,6 +1,7 @@
 import type { PieceSymbol } from "chess.js";
-import { COLOR_NAME, glyph } from "../chess/pieces";
+import { COLOR_NAME } from "../chess/pieces";
 import type { BoardCell } from "../chess/useChessGame";
+import PieceIcon from "./PieceIcon";
 
 const STARTING_COUNTS: Record<Exclude<PieceSymbol, "k">, number> = {
   q: 1,
@@ -80,12 +81,11 @@ export default function MaterialBar({ rows, color }: MaterialBarProps) {
               <span
                 key={`${type}-${idx}`}
                 aria-hidden
-                style={{ fontSize: "1.05rem", lineHeight: 1 }}
-                className={`piece -ml-0.5 ${
+                className={`piece -ml-0.5 inline-flex size-5 items-center justify-center ${
                   opponent === "w" ? "piece-w" : "piece-b"
                 }`}
               >
-                {glyph(type)}
+                <PieceIcon type={type} color={opponent} />
               </span>
             ))}
           </span>

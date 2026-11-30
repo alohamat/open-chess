@@ -1,7 +1,8 @@
-﻿import { useEffect, useRef } from "react";
+import { useEffect, useRef } from "react";
 import type { Color } from "chess.js";
 import type { PromotionPiece } from "../chess/useChessGame";
-import { PIECE_NAME, glyph } from "../chess/pieces";
+import { PIECE_NAME } from "../chess/pieces";
+import PieceIcon from "./PieceIcon";
 
 const CHOICES: PromotionPiece[] = ["q", "r", "b", "n"];
 
@@ -40,8 +41,8 @@ export default function PromotionDialog({ color, onChoose, onCancel }: Props) {
             onClick={() => onChoose(p)}
             className="flex aspect-square min-h-11 flex-col items-center justify-center rounded-sm border-2 border-ink bg-surface hover:bg-surface-strong active:translate-y-px active:bg-surface-strong"
           >
-            <span className={`text-4xl leading-none ${color === "w" ? "piece-w" : "piece-b"} piece-static`} aria-hidden>
-              {glyph(p)}
+            <span className={`inline-flex size-10 items-center justify-center ${color === "w" ? "piece-w" : "piece-b"} piece-static`} aria-hidden>
+              <PieceIcon type={p} color={color} />
             </span>
             <span className="mt-1 text-xs font-semibold">{PIECE_NAME[p]}</span>
           </button>

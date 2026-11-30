@@ -10,6 +10,8 @@ import {
   useCoachSettings,
 } from "../chess/coachSettingsContext";
 import { SoundOffIcon, SoundOnIcon } from "../layout/icons";
+import { PIECE_SETS } from "../chess/pieceSets";
+import PieceIcon from "../components/PieceIcon";
 import { THEMES, searchThemes } from "../theme/themes";
 import { useTheme } from "../theme/ThemeProvider";
 
@@ -19,7 +21,7 @@ function formatSeconds(ms: number): string {
 }
 
 export default function SettingsPage() {
-  const { theme, setTheme } = useTheme();
+  const { theme, setTheme, pieceSet, setPieceSet } = useTheme();
   const { soundEnabled, toggleSound } = useSound();
   const { coachMoveDelayMs, setCoachMoveDelayMs } = useCoachSettings();
   const [autoFlip2P, setAutoFlip2P] = useState(() => readAutoFlip2P());
@@ -148,6 +150,57 @@ export default function SettingsPage() {
         </div>
       </section>
 
+      <section aria-labelledby="piece-set-title" className="mt-8">
+        <h2 id="piece-set-title" className="font-display text-xl font-bold">
+          Estilo das peças
+        </h2>
+        <p className="mt-1 text-sm text-ink-soft">
+          Cada tema aplica um estilo padrão, mas você pode combinar qualquer conjunto de peças SVG.
+        </p>
+        <fieldset className="mt-3 min-w-0 border-0 p-0">
+          <legend className="sr-only">Estilo das peças</legend>
+          <ul className="grid gap-3 sm:grid-cols-2">
+            {PIECE_SETS.map((set) => {
+              const checked = pieceSet === set.id;
+              return (
+                <li key={set.id}>
+                  <label
+                    className={`flex h-full cursor-pointer items-center gap-3 rounded-sm border-2 border-line bg-surface p-3 hover:bg-surface-strong has-[:focus-visible]:outline-3 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-accent ${checked ? "ring-4 ring-accent" : ""}`}
+                  >
+                    <input
+                      type="radio"
+                      name="pieceSet"
+                      value={set.id}
+                      checked={checked}
+                      onChange={() => setPieceSet(set.id)}
+                      className="sr-only"
+                    />
+                    <span
+                      aria-hidden
+                      className="grid shrink-0 grid-cols-2 overflow-hidden rounded-sm border border-black/30"
+                    >
+                      <span className="flex size-8 items-center justify-center bg-sq-light p-1">
+                        <PieceIcon type="n" color="w" pieceSet={set.id} />
+                      </span>
+                      <span className="flex size-8 items-center justify-center bg-sq-dark p-1">
+                        <PieceIcon type="k" color="b" pieceSet={set.id} />
+                      </span>
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="flex items-center justify-between gap-2 font-display text-base font-bold">
+                        {set.name}
+                        {checked && <span className="text-xs font-sans font-semibold">Em uso</span>}
+                      </span>
+                      <span className="block text-xs text-ink-soft">{set.description}</span>
+                    </span>
+                  </label>
+                </li>
+              );
+            })}
+          </ul>
+        </fieldset>
+      </section>
+
       <section aria-labelledby="theme-title" className="mt-8">
         <h2 id="theme-title" className="font-display text-xl font-bold">
           Tema
@@ -161,7 +214,7 @@ export default function SettingsPage() {
           type="search"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder="Ex.: escuro, vidro"
+          placeholder="Ex.: escuro, vidro, pixel, torneio"
           className="mt-1 min-h-11 w-full rounded-sm border-2 border-line bg-paper px-3 text-ink placeholder:text-ink-soft"
         />
 
@@ -209,9 +262,13 @@ export default function SettingsPage() {
                         style={{ background: t.swatch.bg }}
                       >
                         <span className="h-full rounded-sm" style={{ background: t.swatch.light }} />
-                        <span className="grid h-full w-14 grid-cols-2">
-                          <span style={{ background: t.swatch.light }} />
-                          <span style={{ background: t.swatch.dark }} />
+                        <span className="grid h-full w-14 grid-cols-2 overflow-hidden rounded-[2px]">
+                          <span className="flex items-center justify-center p-0.5" style={{ background: t.swatch.light }}>
+                            <PieceIcon type="q" color="w" pieceSet={t.defaultPieceSet} />
+                          </span>
+                          <span className="flex items-center justify-center p-0.5" style={{ background: t.swatch.dark }}>
+                            <PieceIcon type="n" color="b" pieceSet={t.defaultPieceSet} />
+                          </span>
                           <span style={{ background: t.swatch.dark }} />
                           <span style={{ background: t.swatch.light }} />
                         </span>
