@@ -12,8 +12,17 @@ There is **no backend service** in the repository today (`backend/` does not exi
 - **PGN Import/Export**:
   - Handled client-side in `frontend/src/chess/pgn.ts` using `chess.js`.
 
+## Implemented Client-Side Contracts (Issue #21)
+- **Private Rooms P2P Protocol (`frontend/src/chess/multiplayer/types.ts`, `peerTransport.ts`)**:
+  - Transport: WebRTC DataChannel via `peerjs` (`open-chess-room-<CODE>` peer IDs), with invite URL `/?room=<CODE>`.
+  - Messages (`RoomMessage` union):
+    - `hello` (`{ type: "hello", role }`) — Guest handshake on DataChannel open.
+    - `match-init` (`{ type: "match-init", hostColor, timeControl, fen, whiteMs, blackMs, turn }`) — Host initializes board, side, and clocks.
+    - `move` (`{ type: "move", from, to, promotion?, whiteMs, blackMs }`) — Move execution + authoritative clock sync.
+    - `resign` (`{ type: "resign", color }`), `timeout` (`{ type: "timeout", winner }`), `draw-offer` (`{ type: "draw-offer", from }`), `draw-response` (`{ type: "draw-response", accepted }`), `rematch-request`, `rematch-accept`, `leave`.
+- **Local Match History (`frontend/src/chess/matchHistory.ts`)**:
+  - Storage key: `open-chess:match-history` (JSON array of `SavedMatch`, capped at 100 entries).
+  - Fields: `id`, `playedAt` (ISO 8601), `mode` (`"local" | "bot" | "online"`), `opponentLabel`, `playerColor`, `whiteName`, `blackName`, `result` (`"1-0" | "0-1" | "1/2-1/2"`), `resultReason`, `timeControl`, `movesCount`, `accuracy` (`{ white, black } | null`), `pgn`.
+
 ## Planned Contracts (Not Yet Implemented)
 - **Go + MongoDB Backend (Issue #23)**: REST API endpoints and schemas for player profiles, match persistence, and aggregated statistics (win rate, average accuracy) are not yet defined.
-- **Multiplayer Private Rooms (Issue #21)**: Real-time room synchronization protocol and local match history storage schema are not yet defined.
-
-> When implementing Issue #21 or #23, document the exact request/response payloads, WebSocket events, and error formats here.

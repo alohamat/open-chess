@@ -9,16 +9,19 @@ This document describes the verified architecture of **open-chess**.
 
 ## Frontend Structure (`frontend/src/`)
 - **`App.tsx`**: Defines client-side routes via `react-router-dom` wrapped in `AppLayout`:
-  - `/` → `BoardPage.tsx` (play local 2-player, vs-Bot, Coach Bot, and Game Review)
-  - `/learn` → `LearnPage.tsx` (learning section)
+  - `/` → `BoardPage.tsx` (play local 2-player, vs-Bot, Coach Bot, online Private Rooms with clocks, and Game Review)
+  - `/learn` → `LearnPage.tsx` (learning section & PGN Game Review)
   - `/settings` → `SettingsPage.tsx` (board, piece sets, sound, coach settings)
-  - `/profile` → `ProfilePage.tsx` (currently a minimal placeholder)
+  - `/profile` → `ProfilePage.tsx` (local match statistics & Match History with PGN download and Game Review)
 - **`chess/`**: Core chess domain logic and state hooks:
-  - `useChessGame.ts` — Match state, move execution, PGN/snapshot helpers (`pgn.ts`, `boardSnapshot.ts`).
+  - `useChessGame.ts` — Match state, move execution, clocks, online room orchestration, PGN/snapshot helpers (`pgn.ts`, `boardSnapshot.ts`).
+  - `timeControl.ts` — Classic time control presets (Bullet, Blitz, Rapid, Untimed) and clock formatting.
+  - `matchHistory.ts` — `localStorage` persistence for completed matches and review accuracy.
+  - `multiplayer/` — `types.ts` (room message protocol & invite code helpers) and `peerTransport.ts` (WebRTC P2P DataChannel via `peerjs`).
   - `bot/` — `stockfishEngine.ts` & `types.ts` for Bot opponent move generation.
   - `review/` — `analysisEngine.ts` (Stockfish `MultiPV 2` evaluation), `classification.ts` (10 move categories), `coachComments.ts`, `openingBook.ts`, `useGameReview.ts`.
   - `boardSettings.ts`, `pieceSets.ts`, `pieces.ts`, `CoachSettingsProvider.tsx` — Configuration and context providers.
-- **`components/`**: Reusable UI components (`Board.tsx`, `EvaluationBar.tsx`, `GameReviewPanel.tsx`, `CoachCard.tsx`, `MatchSetupPanel.tsx`, `MaterialBar.tsx`, `ClassificationBadge.tsx`, `PromotionDialog.tsx`, `PieceIcon.tsx`).
+- **`components/`**: Reusable UI components (`Board.tsx`, `ChessClock.tsx`, `EvaluationBar.tsx`, `GameReviewPanel.tsx`, `CoachCard.tsx`, `MatchSetupPanel.tsx`, `MatchHistoryList.tsx`, `MaterialBar.tsx`, `ClassificationBadge.tsx`, `PromotionDialog.tsx`, `PieceIcon.tsx`).
 - **`layout/`**: `AppLayout.tsx` and `icons.tsx`.
 - **`audio/` & `theme/`**: Sound effects and theme definitions.
 

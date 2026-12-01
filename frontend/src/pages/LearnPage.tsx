@@ -1,5 +1,6 @@
 import { Chess, type Color, type Move, type Square } from "chess.js";
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
+import { useLocation } from "react-router-dom";
 import { useSound } from "../audio/soundContext";
 import { resolveMoveSound } from "../audio/soundEvents";
 import { boardSnapshotAtFen } from "../chess/boardSnapshot";
@@ -36,13 +37,29 @@ export default function LearnPage({
   analysisEngineFactory,
   analysisMovetimeMs,
 }: LearnPageProps) {
+  const location = useLocation();
+  const routeState = location.state as { pgn?: string; playerColor?: Color } | null;
+  const routePgn = routeState?.pgn;
+
+  const initialRouteImport = useMemo(() => {
+    if (!routePgn) return { parsed: null as ParsedPgnGame | null, error: null as string | null };
+    try {
+      return { parsed: parsePgnGame(routePgn), error: null };
+    } catch (err) {
+      return {
+        parsed: null,
+        error: err instanceof Error ? err.message : "Não foi possível carregar o PGN.",
+      };
+    }
+  }, [routePgn]);
+
   const { playSound } = useSound();
-  const [pgnInput, setPgnInput] = useState("");
-  const [importError, setImportError] = useState<string | null>(null);
-  const [perspective, setPerspective] = useState<Color>("w");
-  const [flipped, setFlipped] = useState(false);
-  const [imported, setImported] = useState<ParsedPgnGame | null>(null);
-  const pendingAutoStartRef = useRef(false);
+  const [pgnInput, setPgnInput] = useState(() => routeState?.pgn ?? "");
+  const [importError, setImportError] = useState<string | null>(() => initialRouteImport.error);
+  const [perspective, setPerspective] = useState<Color>(() => routeState?.playerColor ?? "w");
+  const [flipped, setFlipped] = useState(() => routeState?.playerColor === "b");
+  const [imported, setImported] = useState<ParsedPgnGame | null>(() => initialRouteImport.parsed);
+  const pendingAutoStartRef = useRef(Boolean(initialRouteImport.parsed));
   const [reviewPending, setReviewPending] = useState<PendingPromotion | null>(null);
   const [pgnNotice, setPgnNotice] = useState(false);
 
