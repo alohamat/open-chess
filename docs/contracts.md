@@ -24,5 +24,12 @@ There is **no backend service** in the repository today (`backend/` does not exi
   - Storage key: `open-chess:match-history` (JSON array of `SavedMatch`, capped at 100 entries).
   - Fields: `id`, `playedAt` (ISO 8601), `mode` (`"local" | "bot" | "online"`), `opponentLabel`, `playerColor`, `whiteName`, `blackName`, `result` (`"1-0" | "0-1" | "1/2-1/2"`), `resultReason`, `timeControl`, `movesCount`, `accuracy` (`{ white, black } | null`), `pgn`.
 
+## Implemented Client-Side Contracts (Issue #22)
+- **Curated Puzzle & Training Dataset (`frontend/src/chess/puzzles/puzzlesData.ts`)**:
+  - Client-side static dataset of 27 categorized exercises (`mate-in-1`, `mate-in-2`, `mate-in-3`, `fork`, `pin`, `skewer`, `discovered-attack`, `endgame`, `opening-trap`) across `beginner`, `intermediate`, and `advanced` levels.
+  - Licensed/attributed to the Lichess Open Chess Puzzle Database (CC0 1.0) and public-domain classical studies.
+- **Local Puzzle Progress (`frontend/src/chess/puzzles/puzzleEngine.ts`)**:
+  - Storage key: `open-chess:puzzle-progress` (JSON map `Record<puzzleId, { solvedAt, attempts, usedHint }>`).
+
 ## Planned Contracts (Not Yet Implemented)
 - **Go + MongoDB Backend (Issue #23)**: REST API endpoints and schemas for player profiles, match persistence, and aggregated statistics (win rate, average accuracy) are not yet defined.
