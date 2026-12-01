@@ -13,15 +13,74 @@ export const PIECE_VALUE: Record<PieceSymbol, number> = {
 
 const PIECE_PHRASE: Record<
   PieceSymbol,
-  { pronoun: string; name: string; participle: string }
+  { pronoun: string; article: string; name: string; participle: string }
 > = {
-  p: { pronoun: "seu", name: "peão", participle: "pendurado" },
-  n: { pronoun: "seu", name: "cavalo", participle: "pendurado" },
-  b: { pronoun: "seu", name: "bispo", participle: "pendurado" },
-  r: { pronoun: "sua", name: "torre", participle: "pendurada" },
-  q: { pronoun: "sua", name: "dama", participle: "pendurada" },
-  k: { pronoun: "seu", name: "rei", participle: "exposto" },
+  p: { pronoun: "seu", article: "um", name: "peão", participle: "pendurado" },
+  n: { pronoun: "seu", article: "um", name: "cavalo", participle: "pendurado" },
+  b: { pronoun: "seu", article: "um", name: "bispo", participle: "pendurado" },
+  r: { pronoun: "sua", article: "uma", name: "torre", participle: "pendurada" },
+  q: { pronoun: "sua", article: "uma", name: "dama", participle: "pendurada" },
+  k: { pronoun: "seu", article: "o", name: "rei", participle: "exposto" },
 };
+
+const CENTER_SQUARES = new Set<Square>(["d4", "d5", "e4", "e5"]);
+
+const PHRASE_BANK: Record<
+  "brilliant" | "great" | "best" | "excellent" | "good" | "miss" | "inaccuracy" | "mistake" | "blunder",
+  readonly string[]
+> = {
+  brilliant: [
+    "Sacrifício brilhante! Entrega material em troca de iniciativa decisiva.",
+    "Lance genial! O sacrifício abre linhas críticas contra a posição adversária.",
+    "Brilhante! Sacrifica material com cálculo preciso para assumir o controle.",
+  ],
+  great: [
+    "Grande lance! Única jogada forte para sustentar ou dominar a posição.",
+    "Grande lance! Encontra o recurso exato que a posição exigia.",
+    "Grande lance! Mantém o equilíbrio ou a iniciativa no momento crítico.",
+  ],
+  best: [
+    "Melhor lance da posição, maximizando a atividade das peças.",
+    "Jogada mais precisa! Aproveita ao máximo os recursos do tabuleiro.",
+    "Lance impecável, mantendo coordenação e pressão ideais.",
+    "Escolha exata da engine: preserva todas as vantagens da posição.",
+  ],
+  excellent: [
+    "Excelente lance, mantendo pressão e boa coordenação.",
+    "Muito bem jogado! Segue firme no plano sem conceder contrajogo.",
+    "Ótima continuação, mantendo as peças ativas e bem protegidas.",
+  ],
+  good: [
+    "Bom lance, segue um plano sólido e seguro na posição.",
+    "Lance consistente que mantém a estrutura sob controle.",
+    "Jogada correta, desenvolvendo o plano sem correr riscos desnecessários.",
+  ],
+  miss: [
+    "Chance perdida de obter vantagem clara.",
+    "Oportunidade desperdiçada: havia um golpe tático mais contundente.",
+    "Deixou escapar um momento decisivo para pressionar o adversário.",
+  ],
+  inaccuracy: [
+    "Imprecisão que cede um pouco da iniciativa.",
+    "Lance um pouco passivo, permitindo ao adversário respirar.",
+    "Pequena imprecisão: havia uma casa ou ordem de lances mais ativa.",
+  ],
+  mistake: [
+    "Erro que entrega vantagem clara ao adversário.",
+    "Lance impreciso demais: compromete a coordenação da posição.",
+    "Erro relevante que abre espaço para contrajogo perigoso.",
+  ],
+  blunder: [
+    "Capivara grave que compromete a partida.",
+    "Erro decisivo! A posição desmorona após essa jogada.",
+    "Lance muito perigoso que entrega a iniciativa e material ou segurança.",
+  ],
+};
+
+function pickPhrase(pool: readonly string[], move: Move): string {
+  const seed = move.from.charCodeAt(0) + move.to.charCodeAt(1) + move.san.length;
+  return pool[seed % pool.length];
+}
 
 export interface HungPieceInfo {
   piece: PieceSymbol;
@@ -197,6 +256,94 @@ export function detectMissedAdvantageousCapture(
   return null;
 }
 
+function detectDoubleAttack(fenAfter: string, move: Move, moverColor: Color): string[] {
+  const flippedFen = fenAfter.replace(/ [wb] \S+ /, ` ${moverColor} - `);
+  try {
+    const probe = new Chess(flippedFen);
+    const targets = probe
+      .moves({ square: move.to, verbose: true })
+      .filter((m) => m.captured && PIECE_VALUE[m.captured] >= 3)
+      .map((m) => `${PIECE_PHRASE[m.captured!].name} em ${m.to}`);
+    const unique = [...new Set(targets)];
+    const after = new Chess(fenAfter);
+    if (after.inCheck() && unique.length >= 1) {
+      return ["rei adversário", unique[0]];
+    }
+    return unique.length >= 2 ? unique.slice(0, 2) : [];
+  } catch {
+    return [];
+  }
+}
+
+function describePositiveContext(params: {
+  fenAfter: string;
+  moverColor: Color;
+  move: Move;
+  evalBefore: PositionEvaluation;
+  evalAfter: PositionEvaluation;
+}): string | null {
+  const { fenAfter, moverColor, move, evalBefore, evalAfter } = params;
+  const doubleTargets = detectDoubleAttack(fenAfter, move, moverColor);
+  if (doubleTargets.length >= 2) {
+    return `Aplica um ataque duplo sobre ${doubleTargets[0]} e ${doubleTargets[1]}.`;
+  }
+
+  const cpBefore = evalEquivalentCpForColor(evalBefore, moverColor);
+  const cpAfter = evalEquivalentCpForColor(evalAfter, moverColor);
+  if (cpBefore <= -150 && cpAfter >= 40) {
+    return "Vira o jogo e retoma a iniciativa!";
+  }
+  if (move.san.startsWith("O-O-O")) {
+    return "Roque grande: coloca o rei em segurança e ativa a torre da ala da dama.";
+  }
+  if (move.san.startsWith("O-O")) {
+    return "Roque curto: protege o rei e conecta as torres.";
+  }
+  if (move.promotion) {
+    const promoted = PIECE_PHRASE[move.promotion];
+    return `Promove o peão para ${promoted.name} e transforma a partida.`;
+  }
+
+  const after = new Chess(fenAfter);
+  if (after.inCheck()) {
+    return move.captured
+      ? `Captura ${PIECE_PHRASE[move.captured].article} ${PIECE_PHRASE[move.captured].name} com xeque, ganhando tempo.`
+      : "Aplica xeque e força a reação do rei adversário.";
+  }
+  if (move.captured && PIECE_VALUE[move.captured] >= 3) {
+    const cap = PIECE_PHRASE[move.captured];
+    return `Captura ${cap.article} ${cap.name} em ${move.to} mantendo a coordenação.`;
+  }
+  if ((move.piece === "n" || move.piece === "b") && (move.from.endsWith("1") || move.from.endsWith("8"))) {
+    return CENTER_SQUARES.has(move.to)
+      ? `Desenvolve o ${PIECE_PHRASE[move.piece].name} direto para o centro em ${move.to}.`
+      : `Desenvolve o ${PIECE_PHRASE[move.piece].name} para uma casa ativa em ${move.to}.`;
+  }
+  if (move.piece === "p" && CENTER_SQUARES.has(move.to)) {
+    return `Avança no centro com ${move.san} para disputar espaço.`;
+  }
+  if (cpBefore < 120 && cpAfter >= 220) {
+    return "Consolida uma vantagem clara na posição.";
+  }
+  return null;
+}
+
+function describeBestMoveHint(bestMoveSan: string): string {
+  if (bestMoveSan.startsWith("O-O")) {
+    return `${bestMoveSan} colocava o rei em segurança`;
+  }
+  if (bestMoveSan.includes("+")) {
+    return `${bestMoveSan} aplicava xeque e ganhava iniciativa`;
+  }
+  if (bestMoveSan.includes("=")) {
+    return `${bestMoveSan} promovia o peão com vantagem decisiva`;
+  }
+  if (bestMoveSan.includes("x")) {
+    return `${bestMoveSan} capturava material com melhor coordenação`;
+  }
+  return `${bestMoveSan} mantinha controle superior da posição`;
+}
+
 export function buildCoachComment(params: {
   classification: MoveClassification;
   moverColor: Color;
@@ -223,28 +370,30 @@ export function buildCoachComment(params: {
   } = params;
 
   if (evalAfter.terminal === "checkmate") {
-    return "Xeque-mate!";
+    return `Xeque-mate com ${move.san}! Vitória decisiva no tabuleiro.`;
   }
   if (evalAfter.terminal === "draw") {
-    return "Partida empatada.";
+    return "Partida empatada: nenhum dos lados tem mais progresso forçado.";
   }
 
   if (classification === "book" && openingName) {
-    return `Lance teórico: ${openingName}.`;
-  }
-  if (classification === "brilliant") {
-    return "Sacrifício brilhante! Entrega material em troca de iniciativa decisiva.";
-  }
-  if (classification === "great") {
-    const mateAfter = moverMateCount(evalAfter, moverColor);
-    if (mateAfter !== null && mateAfter > 0) {
-      return `Grande lance! Encontra a sequência única de mate em ${mateAfter}.`;
-    }
-    return "Grande lance! Única jogada forte para sustentar ou dominar a posição.";
+    return `Lance teórico: ${openingName}. Segue os princípios clássicos da abertura.`;
   }
 
   const mateBefore = moverMateCount(evalBefore, moverColor);
   const mateAfter = moverMateCount(evalAfter, moverColor);
+
+  if (classification === "brilliant") {
+    const extra = describePositiveContext({ fenAfter, moverColor, move, evalBefore, evalAfter });
+    return extra ? `Sacrifício brilhante! ${extra}` : pickPhrase(PHRASE_BANK.brilliant, move);
+  }
+  if (classification === "great") {
+    if (mateAfter !== null && mateAfter > 0) {
+      return `Grande lance! Encontra a sequência única de mate em ${mateAfter}.`;
+    }
+    const extra = describePositiveContext({ fenAfter, moverColor, move, evalBefore, evalAfter });
+    return extra ? `Grande lance! ${extra}` : pickPhrase(PHRASE_BANK.great, move);
+  }
 
   // Allowed a brand-new forced mate for the opponent
   if (
@@ -253,7 +402,8 @@ export function buildCoachComment(params: {
     mateAfter < 0 &&
     (mateBefore === null || mateBefore >= 0)
   ) {
-    return `Cuidado: esse lance permite mate forçado em ${Math.abs(mateAfter)}.`;
+    const hint = bestMoveSan ? ` ${describeBestMoveHint(bestMoveSan)}.` : "";
+    return `Cuidado: esse lance permite mate forçado em ${Math.abs(mateAfter)}.${hint}`;
   }
 
   // Missed a forced mate that was available before the move
@@ -276,7 +426,8 @@ export function buildCoachComment(params: {
     const hung = detectHungPiece(fenAfter, moverColor, move);
     if (hung) {
       const p = PIECE_PHRASE[hung.piece];
-      return `Você deixou ${p.pronoun} ${p.name} ${p.participle} em ${hung.square}.`;
+      const hint = bestMoveSan ? ` ${describeBestMoveHint(bestMoveSan)}.` : "";
+      return `Você deixou ${p.pronoun} ${p.name} ${p.participle} em ${hung.square}.${hint}`;
     }
   }
 
@@ -292,29 +443,48 @@ export function buildCoachComment(params: {
     }
   }
 
+  if (classification === "best" || classification === "excellent" || classification === "good") {
+    const context = describePositiveContext({ fenAfter, moverColor, move, evalBefore, evalAfter });
+    if (context) {
+      const prefix =
+        classification === "best"
+          ? "Melhor lance!"
+          : classification === "excellent"
+            ? "Excelente lance!"
+            : "Bom lance!";
+      return `${prefix} ${context}`;
+    }
+    return pickPhrase(PHRASE_BANK[classification], move);
+  }
+
+  const cpBefore = evalEquivalentCpForColor(evalBefore, moverColor);
+  const cpAfter = evalEquivalentCpForColor(evalAfter, moverColor);
+  if (
+    (classification === "blunder" || classification === "mistake") &&
+    cpBefore >= 200 &&
+    cpAfter <= -40
+  ) {
+    const hint = bestMoveSan ? ` ${describeBestMoveHint(bestMoveSan)}.` : "";
+    return `Desperdiça uma vantagem clara e vira a avaliação contra você.${hint}`;
+  }
+
   switch (classification) {
-    case "best":
-      return "Melhor lance da posição.";
-    case "excellent":
-      return "Excelente lance, mantendo pressão e precisão.";
-    case "good":
-      return "Bom lance, segue um plano seguro na posição.";
     case "miss":
       return bestMoveSan
-        ? `Chance perdida: ${bestMoveSan} aproveitava a falha tática adversária.`
-        : "Chance perdida de obter vantagem clara.";
+        ? `Chance perdida: ${describeBestMoveHint(bestMoveSan)}.`
+        : pickPhrase(PHRASE_BANK.miss, move);
     case "inaccuracy":
       return bestMoveSan
-        ? `Imprecisão: ${bestMoveSan} mantinha coordenação superior.`
-        : "Imprecisão que cede pequena iniciativa.";
+        ? `Imprecisão: ${describeBestMoveHint(bestMoveSan)}.`
+        : pickPhrase(PHRASE_BANK.inaccuracy, move);
     case "mistake":
       return bestMoveSan
-        ? `Erro: ${bestMoveSan} evitava perder terreno importante.`
-        : "Erro que entrega vantagem clara ao adversário.";
+        ? `Erro: ${describeBestMoveHint(bestMoveSan)}.`
+        : pickPhrase(PHRASE_BANK.mistake, move);
     case "blunder":
       return bestMoveSan
-        ? `Capivara: ${bestMoveSan} era essencial para defender a posição.`
-        : "Capivara grave que compromete a partida.";
+        ? `Capivara: ${describeBestMoveHint(bestMoveSan)}.`
+        : pickPhrase(PHRASE_BANK.blunder, move);
     default:
       return "Lance avaliado.";
   }

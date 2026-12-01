@@ -2,13 +2,14 @@ import { Chess, type Move, type Square } from "chess.js";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useSound } from "../audio/soundContext";
 import { resolveMoveSound } from "../audio/soundEvents";
+import { boardSnapshotAtFen } from "../chess/boardSnapshot";
 import { readAutoFlip2P } from "../chess/boardSettings";
 import { useCoachSettings } from "../chess/coachSettingsContext";
+import { buildMatchPgn, downloadPgnFile } from "../chess/pgn";
 import { COLOR_NAME } from "../chess/pieces";
 import { useGameReview } from "../chess/review/useGameReview";
 import {
   useChessGame,
-  type BoardCell,
   type BotStatus,
   type GameStatus,
   type PendingPromotion,
@@ -29,31 +30,6 @@ const buttonClass =
 
 interface BoardPageProps {
   gameOptions?: UseChessGameOptions;
-}
-
-function boardSnapshotAtFen(fen: string): {
-  rows: BoardCell[][];
-  turn: "w" | "b";
-  kingInCheck: Square | null;
-} {
-  const g = new Chess(fen);
-  const rows: BoardCell[][] = g.board().map((rank, r) =>
-    rank.map((cell, f) => ({
-      square: `${"abcdefgh"[f]}${8 - r}` as Square,
-      piece: cell ? { type: cell.type, color: cell.color } : null,
-    })),
-  );
-  let kingInCheck: Square | null = null;
-  if (g.inCheck()) {
-    for (const row of rows) {
-      for (const c of row) {
-        if (c.piece?.type === "k" && c.piece.color === g.turn()) {
-          kingInCheck = c.square;
-        }
-      }
-    }
-  }
-  return { rows, turn: g.turn(), kingInCheck };
 }
 
 function formatGameStatusText(
@@ -114,6 +90,7 @@ export default function BoardPage({ gameOptions }: BoardPageProps) {
       : chess.flipped;
 
   const [confirmingResign, setConfirmingResign] = useState(false);
+  const [pgnNotice, setPgnNotice] = useState(false);
   const [reviewPending, setReviewPending] = useState<PendingPromotion | null>(null);
   const disarmKey = `${chess.matchStarted}:${history.length}:${chess.setupOpen}:${status.kind}`;
   const [seenDisarmKey, setSeenDisarmKey] = useState(disarmKey);
@@ -138,6 +115,28 @@ export default function BoardPage({ gameOptions }: BoardPageProps) {
       window.removeEventListener("keydown", onKeyDown);
     };
   }, [confirmingResign]);
+
+  useEffect(() => {
+    if (!pgnNotice) return;
+    const timer = window.setTimeout(() => setPgnNotice(false), 2500);
+    return () => window.clearTimeout(timer);
+  }, [pgnNotice]);
+
+  const handleExportPgn = useCallback(() => {
+    if (history.length === 0) return;
+    const pgn = buildMatchPgn({
+      history,
+      initialFen: fens[0],
+      status,
+      config: chess.config,
+      playerColor: chess.playerColor,
+    });
+    downloadPgnFile(pgn);
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(pgn).catch(() => {});
+    }
+    setPgnNotice(true);
+  }, [chess.config, chess.playerColor, fens, history, status]);
 
   const playPlyMoveSound = useCallback(
     (ply: number) => {
@@ -405,7 +404,6 @@ export default function BoardPage({ gameOptions }: BoardPageProps) {
             <SoundOffIcon className="size-5 shrink-0" />
           )}
           <span className="sr-only">Efeitos sonoros, </span>
-          <span>{soundEnabled ? "Som: ligado" : "Som: mudo"}</span>
         </button>
       </header>
 
@@ -498,6 +496,7 @@ export default function BoardPage({ gameOptions }: BoardPageProps) {
               onCancelReview={review.cancelReview}
               onExitReview={review.exitReview}
               onNewMatch={handleNewMatch}
+              onExportPgn={history.length > 0 ? handleExportPgn : undefined}
               inVariation={review.inVariation}
               variationMoves={review.variationMoves}
               variationEval={review.variationEval}
@@ -608,9 +607,20 @@ export default function BoardPage({ gameOptions }: BoardPageProps) {
               </div>
 
               <section aria-labelledby="moves-title">
-                <h2 id="moves-title" className="font-display text-lg font-bold">
-                  Lances
-                </h2>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 id="moves-title" className="font-display text-lg font-bold">
+                    Lances
+                  </h2>
+                  {history.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleExportPgn}
+                      className="min-h-11 rounded-sm border-2 border-line bg-paper px-3 py-1 text-xs font-semibold hover:bg-surface active:translate-y-px active:bg-surface-strong"
+                    >
+                      {pgnNotice ? "PGN exportado!" : "Exportar PGN"}
+                    </button>
+                  )}
+                </div>
                 {pairs.length === 0 ? (
                   <p className="mt-2 text-ink-soft">
                     Nenhum lance ainda. As brancas começam.

@@ -36,6 +36,8 @@ export interface GameReviewPanelProps {
   onCancelReview: () => void;
   onExitReview: () => void;
   onNewMatch: () => void;
+  newMatchLabel?: string;
+  onExportPgn?: () => void;
   inVariation?: boolean;
   variationMoves?: Move[];
   variationEval?: PositionEvaluation | null;
@@ -63,6 +65,8 @@ export default function GameReviewPanel({
   onCancelReview,
   onExitReview,
   onNewMatch,
+  newMatchLabel = "Nova partida",
+  onExportPgn,
   inVariation = false,
   variationMoves = [],
   variationEval = null,
@@ -348,7 +352,7 @@ export default function GameReviewPanel({
               </button>
             </div>
 
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+            <div className={`grid grid-cols-2 gap-2 ${onExportPgn ? "sm:grid-cols-4" : "sm:grid-cols-3"}`}>
               <button
                 type="button"
                 className={btnClass}
@@ -360,8 +364,13 @@ export default function GameReviewPanel({
               <button type="button" className={btnClass} onClick={onFlipBoard}>
                 Virar tabuleiro
               </button>
+              {onExportPgn && (
+                <button type="button" className={btnClass} onClick={onExportPgn}>
+                  Exportar PGN
+                </button>
+              )}
               <button type="button" className={btnClass} onClick={onNewMatch}>
-                Nova partida
+                {newMatchLabel}
               </button>
             </div>
           </div>

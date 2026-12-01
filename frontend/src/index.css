@@ -13,6 +13,7 @@
   --color-accent: #7a3b1e;
   --color-accent-ink: #fffaf0;
   --color-icon-play: #23824a;
+  --color-icon-learn: #7c4dff;
   --color-icon-settings: #b86a0c;
   --color-icon-profile: #2a74b8;
   --font-display: Georgia, "Times New Roman", serif;
@@ -164,6 +165,7 @@ html[data-theme="glass"] dialog {
   --color-accent: #3f6f2e;
   --color-accent-ink: #f7faf2;
   --color-icon-play: #23824a;
+  --color-icon-learn: #7c4dff;
   --color-icon-settings: #b86a0c;
   --color-icon-profile: #2a74b8;
   --piece-w-fill: #fcfbf5;
@@ -267,6 +269,7 @@ html[data-theme="arcade"] dialog {
   --color-accent: #2c5f8a;
   --color-accent-ink: #f7fafc;
   --color-icon-play: #23824a;
+  --color-icon-learn: #7c4dff;
   --color-icon-settings: #b86a0c;
   --color-icon-profile: #2a74b8;
   --piece-w-fill: #ffffff;
@@ -329,6 +332,7 @@ html[data-theme="wood"] dialog {
   --color-accent: #2e5c4f;
   --color-accent-ink: #f4f8f6;
   --color-icon-play: #23824a;
+  --color-icon-learn: #7c4dff;
   --color-icon-settings: #b86a0c;
   --color-icon-profile: #2a74b8;
 }

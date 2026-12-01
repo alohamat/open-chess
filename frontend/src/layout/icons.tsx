@@ -1,4 +1,4 @@
-﻿import type { SVGProps } from "react";
+import type { SVGProps } from "react";
 
 type IconProps = SVGProps<SVGSVGElement>;
 
@@ -12,6 +12,23 @@ export function PlayIcon(props: IconProps) {
     <svg {...base(props)}>
       <circle cx="12" cy="12" r="11" fill="currentColor" opacity="0.18" />
       <path d="M9 6.8v10.4a.8.8 0 0 0 1.2.7l8.2-5.2a.8.8 0 0 0 0-1.4L10.2 6.1A.8.8 0 0 0 9 6.8Z" fill="currentColor" />
+    </svg>
+  );
+}
+
+/** Learn: open book for study and PGN review. */
+export function LearnIcon(props: IconProps) {
+  return (
+    <svg {...base(props)}>
+      <path
+        d="M3 5.8A1.8 1.8 0 0 1 4.8 4H11v15.5l-6.2-1.2A1.8 1.8 0 0 1 3 16.5V5.8Z"
+        fill="currentColor"
+        opacity="0.72"
+      />
+      <path
+        d="M21 5.8A1.8 1.8 0 0 0 19.2 4H13v15.5l6.2-1.2a1.8 1.8 0 0 0 1.8-1.8V5.8Z"
+        fill="currentColor"
+      />
     </svg>
   );
 }

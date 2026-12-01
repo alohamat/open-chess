@@ -277,7 +277,7 @@ describe("Game Review & Coach Bot UI (#14, #15, #17)", () => {
     await waitFor(() => {
       const coachRegion = screen.getByRole("region", { name: /Treinador/i });
       expect(within(coachRegion).getByText("Melhor")).toBeInTheDocument();
-      expect(within(coachRegion).getByText("Melhor lance da posição.")).toBeInTheDocument();
+      expect(within(coachRegion).getByText(/Melhor lance!/i)).toBeInTheDocument();
     });
   });
 

@@ -1,8 +1,9 @@
-﻿import { NavLink, Outlet } from "react-router-dom";
-import { LogoMark, PlayIcon, ProfileIcon, SettingsIcon } from "./icons";
+import { NavLink, Outlet } from "react-router-dom";
+import { LearnIcon, LogoMark, PlayIcon, ProfileIcon, SettingsIcon } from "./icons";
 
 const ITEMS = [
   { to: "/", label: "Jogar", Icon: PlayIcon, color: "text-icon-play", end: true },
+  { to: "/learn", label: "Aprender", Icon: LearnIcon, color: "text-icon-learn", end: false },
   { to: "/settings", label: "Configurações", Icon: SettingsIcon, color: "text-icon-settings", end: false },
   { to: "/profile", label: "Perfil", Icon: ProfileIcon, color: "text-icon-profile", end: false },
 ];
@@ -30,7 +31,7 @@ export default function AppLayout() {
         <div className="hidden px-4 py-5 md:block">
           <Logo />
         </div>
-        <ul className="grid grid-cols-3 gap-1 p-1 md:flex md:flex-col md:gap-1 md:p-3">
+        <ul className="grid grid-cols-4 gap-1 p-1 md:flex md:flex-col md:gap-1 md:p-3">
           {ITEMS.map(({ to, label, Icon, color, end }) => (
             <li key={to}>
               <NavLink
