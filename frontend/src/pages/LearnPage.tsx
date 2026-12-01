@@ -17,6 +17,7 @@ import Board from "../components/Board";
 import EvaluationBar from "../components/EvaluationBar";
 import GameReviewPanel from "../components/GameReviewPanel";
 import MaterialBar from "../components/MaterialBar";
+import PuzzleTrainer from "../components/PuzzleTrainer";
 
 const SAMPLE_PGN = `[Event "Exemplo tático"]
 [White "Brancas"]
@@ -54,6 +55,9 @@ export default function LearnPage({
   }, [routePgn]);
 
   const { playSound } = useSound();
+  const [activeTab, setActiveTab] = useState<"puzzles" | "pgn">(() =>
+    routePgn ? "pgn" : "puzzles",
+  );
   const [pgnInput, setPgnInput] = useState(() => routeState?.pgn ?? "");
   const [importError, setImportError] = useState<string | null>(() => initialRouteImport.error);
   const [perspective, setPerspective] = useState<Color>(() => routeState?.playerColor ?? "w");
@@ -312,21 +316,53 @@ export default function LearnPage({
         <div>
           <h1 className="font-display text-2xl font-bold sm:text-3xl">Aprender</h1>
           <p className="text-sm text-ink-soft">
-            Importe partidas em PGN para revisar cada lance com o Coach e explorar variantes.
+            Pratique táticas, aberturas e finais ou importe partidas em PGN para revisar com o Coach.
           </p>
         </div>
-        {pgnNotice && (
-          <span
-            role="status"
-            aria-live="polite"
-            className="rounded-sm border-2 border-line bg-surface px-3 py-1.5 text-xs font-semibold"
-          >
-            PGN exportado!
-          </span>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          <div role="tablist" aria-label="Modos de aprendizado" className="flex gap-1.5">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "puzzles"}
+              onClick={() => setActiveTab("puzzles")}
+              className={`min-h-10 rounded-sm border-2 border-line px-3 py-1.5 text-sm font-bold transition-colors ${
+                activeTab === "puzzles"
+                  ? "bg-accent text-accent-ink"
+                  : "bg-paper text-ink hover:bg-surface-strong"
+              }`}
+            >
+              Quebra-cabeças e Treino
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "pgn"}
+              onClick={() => setActiveTab("pgn")}
+              className={`min-h-10 rounded-sm border-2 border-line px-3 py-1.5 text-sm font-bold transition-colors ${
+                activeTab === "pgn"
+                  ? "bg-accent text-accent-ink"
+                  : "bg-paper text-ink hover:bg-surface-strong"
+              }`}
+            >
+              Revisar PGN
+            </button>
+          </div>
+          {pgnNotice && (
+            <span
+              role="status"
+              aria-live="polite"
+              className="rounded-sm border-2 border-line bg-surface px-3 py-1.5 text-xs font-semibold"
+            >
+              PGN exportado!
+            </span>
+          )}
+        </div>
       </header>
 
-      {!imported ? (
+      {activeTab === "puzzles" ? (
+        <PuzzleTrainer />
+      ) : !imported ? (
         <section
           aria-labelledby="import-pgn-title"
           className="grid max-w-3xl gap-4 rounded-sm border-2 border-line bg-surface p-4 sm:p-6"

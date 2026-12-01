@@ -75,6 +75,9 @@ describe("LearnPage (Aprender - PGN import & Coach review)", () => {
 
     expect(screen.getByRole("heading", { name: /Aprender/i })).toBeInTheDocument();
 
+    // Switch to PGN Review tab
+    await user.click(screen.getByRole("tab", { name: /Revisar PGN/i }));
+
     // Empty submit shows alert
     await user.click(screen.getByRole("button", { name: /Revisar com o Coach/i }));
     expect(screen.getByRole("alert")).toHaveTextContent(/cole ou selecione/i);
@@ -106,5 +109,56 @@ describe("LearnPage (Aprender - PGN import & Coach review)", () => {
     // Can return to import another PGN
     await user.click(screen.getByRole("button", { name: /Importar PGN/i }));
     expect(screen.getByRole("heading", { name: /Importar PGN para revisão/i })).toBeInTheDocument();
+  });
+
+  it("browses categorized puzzles, gives wrong-move/hint feedback, solves interactively, and replays solutions", async () => {
+    window.localStorage.clear();
+    const user = userEvent.setup();
+
+    render(
+      <MemoryRouter>
+        <SoundProvider synth={new SilentSynth()}>
+          <LearnPage />
+        </SoundProvider>
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByRole("tab", { name: /Quebra-cabeças e Treino/i })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(screen.getAllByText(/CC0 1\.0/i).length).toBeGreaterThan(0);
+
+    // Filter by theme: Mate em 1
+    await user.selectOptions(screen.getByLabelText(/Filtrar por tema/i), "mate-in-1");
+    expect(screen.getByRole("heading", { name: /Mate do corredor/i })).toBeInTheDocument();
+
+    // Play an incorrect legal move (Ra1 -> a2)
+    await user.click(screen.getByRole("button", { name: /a1, torre brancas/i }));
+    await user.click(screen.getByRole("button", { name: /a2/i }));
+    expect(screen.getByRole("alert")).toHaveTextContent(/Lance incorreto/i);
+
+    // Request a hint
+    await user.click(screen.getByRole("button", { name: /^Dica$/i }));
+    expect(screen.getByText(/Dica:/i)).toBeInTheDocument();
+
+    // Play the winning move (Ra1 is still selected after wrong move -> click a8)
+    await user.click(screen.getByRole("button", { name: /a8/i }));
+    expect(screen.getByRole("status")).toHaveTextContent(/Exercício resolvido/i);
+    expect(screen.getByText(/Explicação:/i)).toBeInTheDocument();
+    expect(screen.getByText(/Resolvidos: 1\//i)).toBeInTheDocument();
+
+    // Switch to Mate em 2 and test Ver solução + replay controls
+    await user.selectOptions(screen.getByLabelText(/Filtrar por tema/i), "mate-in-2");
+    expect(screen.getByRole("heading", { name: /Mate de Anastasia/i })).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /Ver solução/i }));
+    expect(screen.getByText(/Lance 3 \/ 3/i)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /^Anterior$/i }));
+    expect(screen.getByText(/Lance 2 \/ 3/i)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /^Avançar$/i }));
+    expect(screen.getByText(/Lance 3 \/ 3/i)).toBeInTheDocument();
   });
 });
