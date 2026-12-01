@@ -1,4 +1,5 @@
 import { Chess, type Color, type Move } from "chess.js";
+import { formatTimeControlPgnHeader, type TimeControl } from "./timeControl";
 import type { GameStatus, MatchConfig } from "./useChessGame";
 
 export interface ParsedPgnGame {
@@ -49,6 +50,7 @@ export interface BuildPgnParams {
   status?: GameStatus;
   config?: MatchConfig;
   playerColor?: Color;
+  timeControl?: TimeControl;
   headers?: Record<string, string>;
 }
 
@@ -71,6 +73,7 @@ export function buildMatchPgn({
   status,
   config,
   playerColor = "w",
+  timeControl,
   headers,
 }: BuildPgnParams): string {
   const chess = initialFen ? new Chess(initialFen) : new Chess();
@@ -85,7 +88,11 @@ export function buildMatchPgn({
         : config.coachMode
           ? "Bot treinador"
           : "Stockfish"
-      : "Brancas";
+      : config?.mode === "online"
+        ? playerColor === "w"
+          ? "Você"
+          : "Oponente"
+        : "Brancas";
   const defaultBlack =
     config?.mode === "bot"
       ? playerColor === "b"
@@ -93,7 +100,11 @@ export function buildMatchPgn({
         : config.coachMode
           ? "Bot treinador"
           : "Stockfish"
-      : "Pretas";
+        : config?.mode === "online"
+          ? playerColor === "b"
+            ? "Você"
+            : "Oponente"
+          : "Pretas";
 
   const result = headers?.Result || resolvePgnResult(status);
   chess.setHeader("Event", headers?.Event || "Partida open-chess");
@@ -102,6 +113,14 @@ export function buildMatchPgn({
   chess.setHeader("White", headers?.White || defaultWhite);
   chess.setHeader("Black", headers?.Black || defaultBlack);
   chess.setHeader("Result", result);
+
+  const tcHeader =
+    headers?.TimeControl ||
+    (timeControl ? formatTimeControlPgnHeader(timeControl) : null) ||
+    (config?.timeControl ? formatTimeControlPgnHeader(config.timeControl) : null);
+  if (tcHeader) {
+    chess.setHeader("TimeControl", tcHeader);
+  }
 
   return chess.pgn();
 }

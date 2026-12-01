@@ -59,7 +59,7 @@ describe("useChessGame bot lifecycle (#10)", () => {
 
     expect(result.current.setupOpen).toBe(true);
     expect(result.current.matchStarted).toBe(false);
-    expect(result.current.config).toEqual({
+    expect(result.current.config).toMatchObject({
       mode: "bot",
       sideChoice: "w",
       difficulty: { mode: "elo", elo: 1700 },

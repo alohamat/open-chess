@@ -1,0 +1,104 @@
+import type { Color, Square } from "chess.js";
+import type { TimeControl } from "../timeControl";
+import type { PromotionPiece } from "../useChessGame";
+
+export type RoomRole = "host" | "guest";
+
+export type RoomConnectionStatus =
+  | "idle"
+  | "creating"
+  | "waiting"
+  | "joining"
+  | "connected"
+  | "disconnected"
+  | "error";
+
+export type RoomMessage =
+  | { type: "hello"; role: RoomRole }
+  | {
+      type: "match-init";
+      hostColor: Color;
+      timeControl: TimeControl;
+      fen: string;
+      whiteMs: number;
+      blackMs: number;
+      turn: Color;
+    }
+  | {
+      type: "move";
+      from: Square;
+      to: Square;
+      promotion?: PromotionPiece;
+      whiteMs: number;
+      blackMs: number;
+    }
+  | { type: "resign"; color: Color }
+  | { type: "draw-offer"; from: Color }
+  | { type: "draw-response"; accepted: boolean }
+  | { type: "timeout"; winner: Color }
+  | { type: "rematch-request" }
+  | { type: "rematch-accept"; hostColor: Color; timeControl: TimeControl }
+  | { type: "leave" };
+
+export interface RoomTransportState {
+  status: RoomConnectionStatus;
+  error?: string;
+}
+
+export interface RoomTransport {
+  readonly code: string;
+  readonly role: RoomRole;
+  send(message: RoomMessage): void;
+  onMessage(handler: (message: RoomMessage) => void): () => void;
+  onStateChange(handler: (state: RoomTransportState) => void): () => void;
+  close(): void;
+}
+
+export type RoomTransportFactory = (params: {
+  role: RoomRole;
+  code: string;
+}) => RoomTransport;
+
+const ROOM_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+export const ROOM_CODE_LENGTH = 6;
+
+export function generateRoomCode(): string {
+  let code = "";
+  for (let i = 0; i < ROOM_CODE_LENGTH; i++) {
+    const idx = Math.floor(Math.random() * ROOM_CODE_ALPHABET.length);
+    code += ROOM_CODE_ALPHABET[idx];
+  }
+  return code;
+}
+
+export function extractRoomCode(rawInput: string): string | null {
+  const trimmed = rawInput.trim();
+  if (!trimmed) return null;
+
+  let candidate = trimmed;
+  try {
+    const parsed = new URL(trimmed);
+    const param = parsed.searchParams.get("room");
+    if (param) {
+      candidate = param;
+    }
+  } catch {
+    const match = trimmed.match(/[?&]room=([A-Za-z0-9_-]+)/i);
+    if (match?.[1]) {
+      candidate = match[1];
+    }
+  }
+
+  const normalized = candidate.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+  if (normalized.length < 4 || normalized.length > 16) return null;
+  return normalized;
+}
+
+export function buildRoomInviteUrl(code: string): string {
+  if (typeof window === "undefined") return `?room=${encodeURIComponent(code)}`;
+  const url = new URL(window.location.href);
+  url.pathname = "/";
+  url.search = `?room=${encodeURIComponent(code)}`;
+  url.hash = "";
+  return url.toString();
+}

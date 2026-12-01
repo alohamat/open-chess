@@ -1,6 +1,7 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Chess } from "chess.js";
+import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { SoundProvider } from "../audio/SoundProvider";
 import type { SoundSynthesizer } from "../audio/soundSynth";
@@ -65,9 +66,11 @@ describe("LearnPage (Aprender - PGN import & Coach review)", () => {
     const analysis = new StubAnalysisEngine();
 
     render(
-      <SoundProvider synth={new SilentSynth()}>
-        <LearnPage analysisEngineFactory={() => analysis} analysisMovetimeMs={5} />
-      </SoundProvider>,
+      <MemoryRouter>
+        <SoundProvider synth={new SilentSynth()}>
+          <LearnPage analysisEngineFactory={() => analysis} analysisMovetimeMs={5} />
+        </SoundProvider>
+      </MemoryRouter>,
     );
 
     expect(screen.getByRole("heading", { name: /Aprender/i })).toBeInTheDocument();

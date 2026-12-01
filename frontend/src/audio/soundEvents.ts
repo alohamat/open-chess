@@ -18,7 +18,7 @@ export interface MoveSoundInput {
   };
   inCheck: boolean;
   gameOver: boolean;
-  mode: "local" | "bot";
+  mode: "local" | "bot" | "online";
   playerColor: "w" | "b";
 }
 
@@ -30,6 +30,7 @@ export function resolveMoveSound(input: MoveSoundInput): SoundCue {
   if (input.move.captured || input.move.flags.includes("c") || input.move.flags.includes("e")) {
     return "capture";
   }
-  const selfColor = input.mode === "bot" ? input.playerColor : "w";
+  const selfColor =
+    input.mode === "bot" || input.mode === "online" ? input.playerColor : "w";
   return input.move.color === selfColor ? "move-self" : "move-opponent";
 }

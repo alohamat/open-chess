@@ -1,10 +1,17 @@
 import { Chess, type Move, type Square } from "chess.js";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Link, useInRouterContext } from "react-router-dom";
 import { useSound } from "../audio/soundContext";
 import { resolveMoveSound } from "../audio/soundEvents";
 import { boardSnapshotAtFen } from "../chess/boardSnapshot";
 import { readAutoFlip2P } from "../chess/boardSettings";
 import { useCoachSettings } from "../chess/coachSettingsContext";
+import {
+  saveMatchToHistory,
+  updateMatchAccuracy,
+  type SavedMatch,
+} from "../chess/matchHistory";
+import { extractRoomCode } from "../chess/multiplayer/types";
 import { buildMatchPgn, downloadPgnFile } from "../chess/pgn";
 import { COLOR_NAME } from "../chess/pieces";
 import { useGameReview } from "../chess/review/useGameReview";
@@ -12,11 +19,13 @@ import {
   useChessGame,
   type BotStatus,
   type GameStatus,
+  type MatchConfig,
   type PendingPromotion,
   type PromotionPiece,
   type UseChessGameOptions,
 } from "../chess/useChessGame";
 import Board from "../components/Board";
+import ChessClock from "../components/ChessClock";
 import ClassificationBadge from "../components/ClassificationBadge";
 import CoachCard from "../components/CoachCard";
 import EvaluationBar from "../components/EvaluationBar";
@@ -43,6 +52,9 @@ function formatGameStatusText(
   if (status.kind === "resigned") {
     return `Vitória das ${COLOR_NAME[status.winner]} por desistência.`;
   }
+  if (status.kind === "timeout") {
+    return `Tempo esgotado. Vitória das ${COLOR_NAME[status.winner]}.`;
+  }
   if (status.kind === "draw") {
     return `Empate: ${status.reason}.`;
   }
@@ -58,7 +70,44 @@ function formatGameStatusText(
   return `Vez das ${COLOR_NAME[status.turn]}.`;
 }
 
+function resolveSavedResult(status: GameStatus): SavedMatch["result"] {
+  if (status.kind === "draw") return "1/2-1/2";
+  if (status.kind === "checkmate" || status.kind === "resigned" || status.kind === "timeout") {
+    return status.winner === "w" ? "1-0" : "0-1";
+  }
+  return "1/2-1/2";
+}
+
+function resolveResultReason(status: GameStatus): string {
+  switch (status.kind) {
+    case "checkmate":
+      return "Xeque-mate";
+    case "resigned":
+      return "Desistência";
+    case "timeout":
+      return "Tempo esgotado";
+    case "draw":
+      return status.reason;
+    default:
+      return "Finalizada";
+  }
+}
+
+function resolveOpponentLabel(config: MatchConfig, roomCode: string | null): string {
+  if (config.mode === "local") return "2 jogadores";
+  if (config.mode === "online") return roomCode ? `Sala ${roomCode}` : "Sala privada";
+  const elo = config.difficulty.mode === "max" ? "Máximo" : `${config.difficulty.elo} Elo`;
+  return config.coachMode ? `Bot treinador (${elo})` : `Stockfish (${elo})`;
+}
+
 export default function BoardPage({ gameOptions }: BoardPageProps) {
+  const inRouter = useInRouterContext();
+  const initialRoomCode = useMemo(() => {
+    if (typeof window === "undefined") return "";
+    const param = new URLSearchParams(window.location.search).get("room");
+    return param ? (extractRoomCode(param) ?? "") : "";
+  }, []);
+
   const { soundEnabled, toggleSound, playSound } = useSound();
   const { coachMoveDelayMs } = useCoachSettings();
   const chess = useChessGame({
@@ -70,6 +119,13 @@ export default function BoardPage({ gameOptions }: BoardPageProps) {
     },
   });
   const { status, history, fens, botStatus, botError } = chess;
+
+  const joinedFromUrlRef = useRef(false);
+  useEffect(() => {
+    if (!initialRoomCode || joinedFromUrlRef.current) return;
+    joinedFromUrlRef.current = true;
+    chess.joinPrivateRoom(initialRoomCode);
+  }, [chess, initialRoomCode]);
 
   const coachActive =
     chess.config.mode === "bot" && chess.config.coachMode && !chess.setupOpen;
@@ -121,6 +177,85 @@ export default function BoardPage({ gameOptions }: BoardPageProps) {
     const timer = window.setTimeout(() => setPgnNotice(false), 2500);
     return () => window.clearTimeout(timer);
   }, [pgnNotice]);
+
+  const savedMatchIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (status.kind === "playing" || history.length === 0) return;
+    if (savedMatchIdRef.current === chess.matchId) return;
+    savedMatchIdRef.current = chess.matchId;
+
+    const pgn = buildMatchPgn({
+      history,
+      initialFen: fens[0],
+      status,
+      config: chess.config,
+      playerColor: chess.playerColor,
+    });
+
+    const whiteName =
+      chess.config.mode === "bot"
+        ? chess.playerColor === "w"
+          ? "Você"
+          : chess.config.coachMode
+            ? "Bot treinador"
+            : "Stockfish"
+        : chess.config.mode === "online"
+          ? chess.playerColor === "w"
+            ? "Você"
+            : "Oponente"
+          : "Brancas";
+
+    const blackName =
+      chess.config.mode === "bot"
+        ? chess.playerColor === "b"
+          ? "Você"
+          : chess.config.coachMode
+            ? "Bot treinador"
+            : "Stockfish"
+        : chess.config.mode === "online"
+          ? chess.playerColor === "b"
+            ? "Você"
+            : "Oponente"
+          : "Pretas";
+
+    saveMatchToHistory({
+      id: chess.matchId,
+      playedAt: new Date().toISOString(),
+      mode: chess.config.mode,
+      opponentLabel: resolveOpponentLabel(chess.config, chess.roomState.code),
+      playerColor: chess.playerColor,
+      whiteName,
+      blackName,
+      result: resolveSavedResult(status),
+      resultReason: resolveResultReason(status),
+      timeControl: chess.config.timeControl.label,
+      movesCount: Math.ceil(history.length / 2),
+      accuracy: review.summary
+        ? {
+            white: review.summary.whiteAccuracy,
+            black: review.summary.blackAccuracy,
+          }
+        : null,
+      pgn,
+    });
+  }, [
+    chess.config,
+    chess.matchId,
+    chess.playerColor,
+    chess.roomState.code,
+    fens,
+    history,
+    review.summary,
+    status,
+  ]);
+
+  useEffect(() => {
+    if (!review.summary || status.kind === "playing" || history.length === 0) return;
+    updateMatchAccuracy(chess.matchId, {
+      white: review.summary.whiteAccuracy,
+      black: review.summary.blackAccuracy,
+    });
+  }, [chess.matchId, history.length, review.summary, status.kind]);
 
   const handleExportPgn = useCallback(() => {
     if (history.length === 0) return;
@@ -387,24 +522,34 @@ export default function BoardPage({ gameOptions }: BoardPageProps) {
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-4 px-3 py-4 sm:gap-6 sm:px-6 sm:py-8">
       <header className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="font-display text-2xl font-bold sm:text-3xl">Jogar</h1>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={soundEnabled}
-          onClick={toggleSound}
-          className={`inline-flex min-h-11 items-center gap-2 rounded-sm border-2 border-line px-3 py-1.5 text-sm font-semibold active:translate-y-px ${
-            soundEnabled
-              ? "bg-surface text-ink hover:bg-surface-strong"
-              : "bg-paper text-ink hover:bg-surface-strong"
-          }`}
-        >
-          {soundEnabled ? (
-            <SoundOnIcon className="size-5 shrink-0" />
-          ) : (
-            <SoundOffIcon className="size-5 shrink-0" />
+        <div className="flex items-center gap-2">
+          {inRouter && (
+            <Link
+              to="/profile"
+              className="inline-flex min-h-11 items-center rounded-sm border-2 border-line bg-paper px-3 py-1.5 text-sm font-semibold hover:bg-surface-strong active:translate-y-px"
+            >
+              Histórico
+            </Link>
           )}
-          <span className="sr-only">Efeitos sonoros, </span>
-        </button>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={soundEnabled}
+            onClick={toggleSound}
+            className={`inline-flex min-h-11 items-center gap-2 rounded-sm border-2 border-line px-3 py-1.5 text-sm font-semibold active:translate-y-px ${
+              soundEnabled
+                ? "bg-surface text-ink hover:bg-surface-strong"
+                : "bg-paper text-ink hover:bg-surface-strong"
+            }`}
+          >
+            {soundEnabled ? (
+              <SoundOnIcon className="size-5 shrink-0" />
+            ) : (
+              <SoundOffIcon className="size-5 shrink-0" />
+            )}
+            <span className="sr-only">Efeitos sonoros, </span>
+          </button>
+        </div>
       </header>
 
       <div className="grid items-start gap-4 sm:gap-6 lg:grid-cols-[minmax(0,42rem)_minmax(20rem,1fr)]">
@@ -435,7 +580,20 @@ export default function BoardPage({ gameOptions }: BoardPageProps) {
           )}
 
           <div className="grid min-w-0 gap-1">
-            <MaterialBar rows={displayRows} color={effectiveFlipped ? "w" : "b"} />
+            <div className="flex items-center justify-between gap-2">
+              <MaterialBar rows={displayRows} color={effectiveFlipped ? "w" : "b"} />
+              {chess.clockState.enabled && !review.reviewOpen && (
+                <ChessClock
+                  color={effectiveFlipped ? "w" : "b"}
+                  remainingMs={
+                    effectiveFlipped ? chess.clockState.whiteMs : chess.clockState.blackMs
+                  }
+                  active={
+                    chess.clockState.activeColor === (effectiveFlipped ? "w" : "b")
+                  }
+                />
+              )}
+            </div>
             <Board
               rows={displayRows}
               turn={displayTurn}
@@ -456,7 +614,7 @@ export default function BoardPage({ gameOptions }: BoardPageProps) {
               premoveColor={
                 review.reviewOpen || chess.setupOpen || over
                   ? null
-                  : chess.config.mode === "bot"
+                  : chess.config.mode === "bot" || chess.config.mode === "online"
                     ? !chess.canPlayerMove
                       ? chess.playerColor
                       : null
@@ -465,7 +623,20 @@ export default function BoardPage({ gameOptions }: BoardPageProps) {
                       : "w"
               }
             />
-            <MaterialBar rows={displayRows} color={effectiveFlipped ? "b" : "w"} />
+            <div className="flex items-center justify-between gap-2">
+              <MaterialBar rows={displayRows} color={effectiveFlipped ? "b" : "w"} />
+              {chess.clockState.enabled && !review.reviewOpen && (
+                <ChessClock
+                  color={effectiveFlipped ? "b" : "w"}
+                  remainingMs={
+                    effectiveFlipped ? chess.clockState.blackMs : chess.clockState.whiteMs
+                  }
+                  active={
+                    chess.clockState.activeColor === (effectiveFlipped ? "b" : "w")
+                  }
+                />
+              )}
+            </div>
           </div>
         </div>
 
@@ -511,9 +682,55 @@ export default function BoardPage({ gameOptions }: BoardPageProps) {
                   open={chess.setupOpen}
                   config={chess.config}
                   playerColor={chess.playerColor}
+                  roomState={chess.roomState}
+                  initialRoomCode={initialRoomCode}
                   onChange={chess.setConfig}
                   onStart={() => chess.startMatch()}
+                  onCreateRoom={() => chess.createPrivateRoom()}
+                  onJoinRoom={(codeOrLink) => chess.joinPrivateRoom(codeOrLink)}
+                  onLeaveRoom={() => chess.leavePrivateRoom()}
                 />
+
+                {chess.config.mode === "online" &&
+                  !chess.setupOpen &&
+                  (chess.roomState.status === "disconnected" ||
+                    chess.roomState.status === "error") && (
+                    <div
+                      role="alert"
+                      className="rounded-sm border-2 border-line bg-surface p-3 text-sm font-semibold"
+                    >
+                      {chess.roomState.error ?? "Conexão com a sala encerrada."}
+                    </div>
+                  )}
+
+                {chess.config.mode === "online" &&
+                  chess.roomState.drawOfferFrom !== null &&
+                  status.kind === "playing" && (
+                    <div
+                      role="status"
+                      className="grid gap-2 rounded-sm border-2 border-line bg-surface p-3"
+                    >
+                      <p className="text-sm font-semibold">
+                        O oponente ofereceu empate.
+                      </p>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => chess.respondDraw(true)}
+                          className="min-h-11 rounded-sm border-2 border-line bg-accent px-3 text-sm font-semibold text-accent-ink hover:opacity-95 active:translate-y-px"
+                        >
+                          Aceitar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => chess.respondDraw(false)}
+                          className={buttonClass}
+                        >
+                          Recusar
+                        </button>
+                      </div>
+                    </div>
+                  )}
 
                 <p
                   role="status"
@@ -603,6 +820,36 @@ export default function BoardPage({ gameOptions }: BoardPageProps) {
                   >
                     Nova partida
                   </button>
+                  {chess.config.mode === "online" &&
+                    chess.roomState.status === "connected" &&
+                    status.kind === "playing" && (
+                      <button
+                        type="button"
+                        className={`${buttonClass} col-span-2`}
+                        onClick={chess.offerDraw}
+                        disabled={chess.roomState.drawOfferSent}
+                      >
+                        {chess.roomState.drawOfferSent
+                          ? "Empate oferecido..."
+                          : "Oferecer empate"}
+                      </button>
+                    )}
+                  {chess.config.mode === "online" &&
+                    chess.roomState.status === "connected" &&
+                    over && (
+                      <button
+                        type="button"
+                        onClick={chess.requestRematch}
+                        disabled={chess.roomState.rematchSent}
+                        className="col-span-2 min-h-11 rounded-sm border-2 border-line bg-accent px-3 py-1.5 font-semibold text-accent-ink hover:opacity-95 active:translate-y-px disabled:opacity-60"
+                      >
+                        {chess.roomState.rematchRequested
+                          ? "Aceitar revanche"
+                          : chess.roomState.rematchSent
+                            ? "Revanche solicitada..."
+                            : "Pedir revanche"}
+                      </button>
+                    )}
                 </div>
               </div>
 
