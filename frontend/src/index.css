@@ -377,3 +377,11 @@ html[data-theme="ocean"] .app-nav {
 html[data-theme="ocean"] dialog {
   background: #102b46;
 }
+
+@keyframes title-fly {
+  0% { left: 50%; top: 50%; opacity: 0; transform: translate(-50%, -50%) scale(0.7); }
+  15% { left: 50%; top: 50%; opacity: 1; transform: translate(-50%, -50%) scale(1); }
+  50% { left: 50%; top: 50%; opacity: 1; transform: translate(-50%, -50%) scale(1); }
+  85% { left: 90%; top: 10%; opacity: 0.9; transform: translate(-50%, -50%) scale(0.35); }
+  100% { left: 90%; top: 10%; opacity: 0; transform: translate(-50%, -50%) scale(0.2); }
+}

@@ -155,10 +155,10 @@ export default function ClassificationBadge({
     size === "sm"
       ? "size-5 border-[1.5px] border-[#1a120a] shadow-[0_0_0_1px_#fffaf0]"
       : size === "board"
-        ? `h-[52%] w-[52%] min-h-6 min-w-6 border-2 border-[#1a120a] animate-[badge-pop_0.28s_cubic-bezier(0.22,1,0.36,1)] ${
-            spec.emphatic
-              ? "shadow-[0_0_0_2.5px_#fffaf0,0_4px_10px_rgba(0,0,0,0.5)]"
-              : "shadow-[0_0_0_2px_#fffaf0,0_3px_7px_rgba(0,0,0,0.42)]"
+        ? `h-[34%] w-[34%] min-h-4 min-w-4 shadow-[0_1px_3px_rgba(0,0,0,0.45)] ${
+            (classification === "brilliant" || classification === "great")
+              ? "animate-[badge-pop_0.28s_cubic-bezier(0.22,1,0.36,1)_0.8s_backwards]"
+              : "animate-[badge-pop_0.28s_cubic-bezier(0.22,1,0.36,1)]"
           }`
         : "size-7 border-2 border-[#1a120a] shadow-[0_0_0_1.5px_#fffaf0]";
 
@@ -177,3 +177,4 @@ export default function ClassificationBadge({
     </span>
   );
 }
+

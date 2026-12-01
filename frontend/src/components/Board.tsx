@@ -738,8 +738,8 @@ export default function Board({
         >
           <div
             className={`absolute flex h-full w-full items-start justify-end ${
-              badgePos.row === 0 ? "-top-[6%]" : "-top-[14%]"
-            } ${badgePos.col === 7 ? "-right-[6%]" : "-right-[14%]"}`}
+              badgePos.row === 0 ? "top-0" : "-top-[12%]"
+            } ${badgePos.col === 7 ? "right-0" : "-right-[12%]"}`}
           >
             <ClassificationBadge
               classification={badgeOverlay.classification}
@@ -749,21 +749,15 @@ export default function Board({
             />
           </div>
 
-          <span
-            aria-hidden="true"
-            style={{ backgroundColor: badgeVisual.bg, color: badgeVisual.fg }}
-            className={`absolute z-30 rounded-full border-[1.5px] border-[#1a120a] px-1.5 py-0.5 text-[9.5px] leading-none font-extrabold whitespace-nowrap shadow-[0_0_0_1.5px_#fffaf0,0_2px_6px_rgba(0,0,0,0.45)] animate-[badge-pop_0.28s_cubic-bezier(0.22,1,0.36,1)] sm:text-[11px] ${
-              badgePos.row === 7 ? "bottom-[3%]" : "-bottom-[11%]"
-            } ${
-              badgePos.col === 0
-                ? "left-0"
-                : badgePos.col === 7
-                  ? "right-0"
-                  : "left-1/2 -translate-x-1/2"
-            }`}
-          >
-            {badgeMeta.label}
-          </span>
+          {(badgeOverlay.classification === "brilliant" || badgeOverlay.classification === "great") && (
+            <span
+              aria-hidden="true"
+              style={{ backgroundColor: badgeVisual.bg, color: badgeVisual.fg }}
+              className="absolute z-30 rounded-full px-2 py-1 text-[10px] leading-none font-extrabold whitespace-nowrap opacity-0 shadow-[0_2px_6px_rgba(0,0,0,0.45)] animate-[title-fly_1.1s_ease-in-out_forwards] sm:text-xs"
+            >
+              {badgeMeta.label}
+            </span>
+          )}
         </div>
       )}
 
@@ -789,3 +783,4 @@ export default function Board({
     </div>
   );
 }
+
