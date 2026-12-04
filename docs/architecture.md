@@ -3,25 +3,37 @@
 This document describes the verified architecture of **open-chess**.
 
 ## Repository Layout
-- `frontend/` — Vite + React 19 + TypeScript + Tailwind CSS v4 single-page application.
-- `docs/` — Project documentation and design/implementation specs (`docs/superpowers/`).
-- `AGENTS.md` — Entry-point instructions for AI agents.
+- `frontend/` - Vite + React 19 + TypeScript + Tailwind CSS v4 single-page application.
+- `backend/` - Go HTTP/REST service with MongoDB persistence for player accounts, match history, and aggregated performance statistics.
+- `docker-compose.yml` - Local container orchestration for MongoDB 7 (`mongodb`) and the Go API (`backend`).
+- `docs/` - Project documentation and design/implementation specs (`docs/superpowers/`).
+- `AGENTS.md` - Entry-point instructions for AI agents.
+
+## Backend Structure (`backend/`)
+- **`cmd/server/main.go`**: Server entrypoint configuring MongoDB connection, indexes, JWT manager, HTTP server timeouts, and graceful shutdown.
+- **`internal/config/`**: Environment configuration (`PORT`, `MONGO_URI`, `MONGO_DB`, `JWT_SECRET`, `CORS_ORIGINS`).
+- **`internal/model/`**: Domain types (`User`, `PlayerStats`, `Match`, `MatchAccuracy`, `MatchInput`) and input validation.
+- **`internal/stats/`**: Pure deterministic calculator (`ComputePlayerStats`) computing total games plus rated W/D/L, win rate (`%`), and average accuracy (`%`) across `bot` and `online` matches.
+- **`internal/auth/`**: Password hashing (`bcrypt`) and `HS256` JWT token issuance/validation (`golang-jwt/jwt/v5`).
+- **`internal/store/`**: `Store` interface with `MongoStore` (`go.mongodb.org/mongo-driver/v2`) and `MemoryStore` implementations. Every match mutation upserts idempotently by `(userId, clientMatchId)` and persists the recalculated `PlayerStats` on the `users` document.
+- **`internal/httpapi/`**: Go `net/http` `ServeMux` REST handlers, CORS middleware, and Bearer token authentication middleware.
 
 ## Frontend Structure (`frontend/src/`)
 - **`App.tsx`**: Defines client-side routes via `react-router-dom` wrapped in `AppLayout`:
-  - `/` → `BoardPage.tsx` (play local 2-player, vs-Bot, Coach Bot, online Private Rooms with clocks, and Game Review)
-  - `/learn` → `LearnPage.tsx` (interactive tactical puzzles & training exercises + PGN Game Review)
-  - `/settings` → `SettingsPage.tsx` (board, piece sets, sound, coach settings)
-  - `/profile` → `ProfilePage.tsx` (local match statistics & Match History with PGN download and Game Review)
+  - `/` -> `BoardPage.tsx` (play local 2-player, vs-Bot, Coach Bot, online Private Rooms with clocks, Game Review, and automatic match/accuracy sync)
+  - `/learn` -> `LearnPage.tsx` (interactive tactical puzzles & training exercises + PGN Game Review, persisting accuracy updates when opened from Profile)
+  - `/settings` -> `SettingsPage.tsx` (board, piece sets, sound, coach, and theme settings)
+  - `/profile` -> `ProfilePage.tsx` (account login/registration, synced player performance statistics, offline fallback status, and Match History with PGN download and Game Review)
 - **`chess/`**: Core chess domain logic and state hooks:
-  - `useChessGame.ts` — Match state, move execution, clocks, online room orchestration, PGN/snapshot helpers (`pgn.ts`, `boardSnapshot.ts`).
-  - `timeControl.ts` — Classic time control presets (Bullet, Blitz, Rapid, Untimed) and clock formatting.
-  - `matchHistory.ts` — `localStorage` persistence for completed matches and review accuracy.
-  - `multiplayer/` — `types.ts` (room message protocol & invite code helpers) and `peerTransport.ts` (WebRTC P2P DataChannel via `peerjs`).
-  - `bot/` — `stockfishEngine.ts` & `types.ts` for Bot opponent move generation.
-  - `review/` — `analysisEngine.ts` (Stockfish `MultiPV 2` evaluation), `classification.ts` (10 move categories), `coachComments.ts`, `openingBook.ts`, `useGameReview.ts`.
-  - `puzzles/` — `types.ts`, `puzzlesData.ts` (curated CC0 1.0 / public-domain tactics, openings, and endgames), and `puzzleEngine.ts` (move validation, solution replay, filtering, `localStorage` progress).
-  - `boardSettings.ts`, `pieceSets.ts`, `pieces.ts`, `CoachSettingsProvider.tsx` — Configuration and context providers.
+  - `useChessGame.ts` - Match state, move execution, clocks, online room orchestration, PGN/snapshot helpers (`pgn.ts`, `boardSnapshot.ts`).
+  - `timeControl.ts` - Classic time control presets (Bullet, Blitz, Rapid, Untimed) and clock formatting.
+  - `matchHistory.ts` - `localStorage` persistence for completed matches, review accuracy, and `computePlayerStats`.
+  - `api/` - `types.ts`, `client.ts` (typed REST client for the Go backend), `authContext.ts`, and `AuthProvider.tsx` (JWT session persistence, batch sync on login, live match/accuracy/delete sync, and offline fallback).
+  - `multiplayer/` - `types.ts` (room message protocol & invite code helpers) and `peerTransport.ts` (WebRTC P2P DataChannel via `peerjs`).
+  - `bot/` - `stockfishEngine.ts` & `types.ts` for Bot opponent move generation.
+  - `review/` - `analysisEngine.ts` (Stockfish `MultiPV 2` evaluation), `classification.ts` (10 move categories), `coachComments.ts`, `openingBook.ts`, `useGameReview.ts`.
+  - `puzzles/` - `types.ts`, `puzzlesData.ts` (curated CC0 1.0 / public-domain tactics, openings, and endgames), and `puzzleEngine.ts` (move validation, solution replay, filtering, `localStorage` progress).
+  - `boardSettings.ts`, `pieceSets.ts`, `pieces.ts`, `CoachSettingsProvider.tsx` - Configuration and context providers.
 - **`components/`**: Reusable UI components (`Board.tsx`, `ChessClock.tsx`, `EvaluationBar.tsx`, `GameReviewPanel.tsx`, `PuzzleTrainer.tsx`, `CoachCard.tsx`, `MatchSetupPanel.tsx`, `MatchHistoryList.tsx`, `MaterialBar.tsx`, `ClassificationBadge.tsx`, `PromotionDialog.tsx`, `PieceIcon.tsx`).
 - **`layout/`**: `AppLayout.tsx` and `icons.tsx`.
 - **`audio/` & `theme/`**: Sound effects and theme definitions.
@@ -33,6 +45,5 @@ Configured in `frontend/vite.config.ts` via `stockfishAssetsPlugin()`:
 - Both `chess/bot/stockfishEngine.ts` and `chess/review/analysisEngine.ts` run Stockfish in Web Workers so engine evaluation never blocks the UI thread.
 
 ## Testing & Quality
-- **Test Runner**: Vitest (`jsdom` environment) with `@testing-library/react` and `@testing-library/jest-dom`.
-- **Linter**: `oxlint`.
-- **Type Checking**: `tsc -b` as part of `npm run build`.
+- **Frontend**: Vitest (`jsdom` environment) with `@testing-library/react`, `@testing-library/jest-dom`, `oxlint`, and `tsc -b`.
+- **Backend**: Go `testing` + `httptest` (`go test ./...`) and live MongoDB integration tests (`TEST_MONGO_URI`).

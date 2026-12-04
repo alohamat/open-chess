@@ -50,6 +50,14 @@ function stockfishAssetsPlugin(): Plugin {
 
 export default defineConfig({
   plugins: [react(), tailwindcss(), stockfishAssetsPlugin()],
+  server: {
+    proxy: {
+      "/api": {
+        target: process.env.VITE_DEV_API_PROXY || "http://localhost:8080",
+        changeOrigin: true,
+      },
+    },
+  },
   test: {
     environment: "jsdom",
     setupFiles: ["./src/test/setup.ts"],

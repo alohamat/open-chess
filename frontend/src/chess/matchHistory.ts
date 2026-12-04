@@ -26,6 +26,68 @@ export interface SavedMatch {
   pgn: string;
 }
 
+export interface PlayerStats {
+  totalGames: number;
+  ratedGames: number;
+  wins: number;
+  draws: number;
+  losses: number;
+  winRate: number;
+  averageAccuracy: number | null;
+  reviewedGames: number;
+}
+
+function roundOneDecimal(value: number): number {
+  return Math.round(value * 10) / 10;
+}
+
+export function computePlayerStats(matches: SavedMatch[]): PlayerStats {
+  let ratedGames = 0;
+  let wins = 0;
+  let draws = 0;
+  let losses = 0;
+  let reviewedGames = 0;
+  let accuracySum = 0;
+
+  for (const m of matches) {
+    if (m.mode !== "bot" && m.mode !== "online") {
+      continue;
+    }
+
+    ratedGames += 1;
+    if (m.result === "1/2-1/2") {
+      draws += 1;
+    } else if (
+      (m.result === "1-0" && m.playerColor === "w") ||
+      (m.result === "0-1" && m.playerColor === "b")
+    ) {
+      wins += 1;
+    } else {
+      losses += 1;
+    }
+
+    if (m.accuracy != null) {
+      const playerAcc = m.playerColor === "w" ? m.accuracy.white : m.accuracy.black;
+      if (typeof playerAcc === "number" && Number.isFinite(playerAcc)) {
+        reviewedGames += 1;
+        accuracySum += playerAcc;
+      }
+    }
+  }
+
+  return {
+    totalGames: matches.length,
+    ratedGames,
+    wins,
+    draws,
+    losses,
+    winRate: ratedGames > 0 ? roundOneDecimal((wins / ratedGames) * 100) : 0,
+    averageAccuracy:
+      reviewedGames > 0 ? roundOneDecimal(accuracySum / reviewedGames) : null,
+    reviewedGames,
+  };
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
@@ -71,6 +133,10 @@ function writeMatchHistory(matches: SavedMatch[]): SavedMatch[] {
     }
   }
   return capped;
+}
+
+export function replaceMatchHistory(matches: SavedMatch[]): SavedMatch[] {
+  return writeMatchHistory(matches.filter(isValidSavedMatch));
 }
 
 export function saveMatchToHistory(match: SavedMatch): SavedMatch[] {
