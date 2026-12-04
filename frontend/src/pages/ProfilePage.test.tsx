@@ -1,7 +1,9 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { AuthProvider } from "../chess/api/AuthProvider";
+import { createApiClient } from "../chess/api/client";
 import { saveMatchToHistory } from "../chess/matchHistory";
 import ProfilePage from "./ProfilePage";
 
@@ -98,5 +100,128 @@ describe("ProfilePage & Match History (#21)", () => {
     expect(
       screen.getByText(/Nenhuma partida salva ainda/i),
     ).toBeInTheDocument();
+  });
+
+  it("registers an account, displays live win rate and average accuracy from backend, and signs out (#23)", async () => {
+    const user = userEvent.setup();
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/api/auth/register") && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({
+            token: "jwt-capa",
+            user: {
+              id: "u-capa",
+              username: "Capablanca",
+              createdAt: "2026-12-04T12:00:00Z",
+              stats: {
+                totalGames: 4,
+                ratedGames: 4,
+                wins: 3,
+                draws: 0,
+                losses: 1,
+                winRate: 75,
+                averageAccuracy: 88.4,
+                reviewedGames: 3,
+              },
+            },
+          }),
+          { status: 201, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/api/matches/sync") && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({
+            matches: [],
+            stats: {
+              totalGames: 4,
+              ratedGames: 4,
+              wins: 3,
+              draws: 0,
+              losses: 1,
+              winRate: 75,
+              averageAccuracy: 88.4,
+              reviewedGames: 3,
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    });
+
+    const api = createApiClient({ baseUrl: "http://localhost:8080", fetchFn: fetchMock });
+
+    render(
+      <MemoryRouter initialEntries={["/profile"]}>
+        <AuthProvider apiClient={api}>
+          <Routes>
+            <Route path="/profile" element={<ProfilePage />} />
+          </Routes>
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+
+    await user.click(screen.getByRole("tab", { name: /Criar conta/i }));
+    await user.type(screen.getByLabelText(/Nome de usuário/i), "Capablanca");
+    await user.type(screen.getByLabelText(/^Senha$/i), "xadrez123");
+    await user.click(screen.getByRole("button", { name: /^Criar conta$/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText("@Capablanca")).toBeInTheDocument();
+    });
+
+    expect(screen.getByText("75%")).toBeInTheDocument();
+    expect(screen.getByText("88.4%")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /Sair da conta/i }));
+    expect(screen.queryByText("@Capablanca")).not.toBeInTheDocument();
+  });
+
+  it("shows offline fallback status when logged in and backend is unreachable (#23)", async () => {
+    window.localStorage.setItem(
+      "open-chess:auth-session",
+      JSON.stringify({
+        token: "jwt-off",
+        user: {
+          id: "u-off",
+          username: "Lasker",
+          createdAt: "2026-12-04T12:00:00Z",
+          stats: {
+            totalGames: 0,
+            ratedGames: 0,
+            wins: 0,
+            draws: 0,
+            losses: 0,
+            winRate: 0,
+            averageAccuracy: null,
+            reviewedGames: 0,
+          },
+        },
+      }),
+    );
+
+    const api = createApiClient({
+      baseUrl: "http://localhost:8080",
+      fetchFn: async () => {
+        throw new TypeError("Failed to fetch");
+      },
+    });
+
+    render(
+      <MemoryRouter initialEntries={["/profile"]}>
+        <AuthProvider apiClient={api}>
+          <Routes>
+            <Route path="/profile" element={<ProfilePage />} />
+          </Routes>
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(/Modo offline/i)).toBeInTheDocument();
+    });
+    expect(screen.getByRole("button", { name: /Sincronizar agora/i })).toBeInTheDocument();
   });
 });

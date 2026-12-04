@@ -5,7 +5,10 @@ import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { SoundProvider } from "../audio/SoundProvider";
 import type { SoundSynthesizer } from "../audio/soundSynth";
+import { AuthProvider } from "../chess/api/AuthProvider";
+import { createApiClient } from "../chess/api/client";
 import type { UciMove } from "../chess/bot/types";
+import { readMatchHistory, saveMatchToHistory } from "../chess/matchHistory";
 import { normalizeFenKey } from "../chess/review/analysisEngine";
 import type { AnalysisEngine, EvaluateRequest, PositionEvaluation } from "../chess/review/types";
 import LearnPage from "./LearnPage";
@@ -160,5 +163,118 @@ describe("LearnPage (Aprender - PGN import & Coach review)", () => {
 
     await user.click(screen.getByRole("button", { name: /^Avançar$/i }));
     expect(screen.getByText(/Lance 3 \/ 3/i)).toBeInTheDocument();
+  });
+
+  it("persists reviewed match accuracy back to match history and backend when opened from ProfilePage (#23)", async () => {
+    window.localStorage.clear();
+    saveMatchToHistory({
+      id: "saved-m1",
+      playedAt: "2026-12-04T14:00:00.000Z",
+      mode: "bot",
+      opponentLabel: "Stockfish (1320 Elo)",
+      playerColor: "w",
+      whiteName: "Tal",
+      blackName: "Stockfish",
+      result: "1-0",
+      resultReason: "Xeque-mate",
+      timeControl: "5+0",
+      movesCount: 4,
+      accuracy: null,
+      pgn: "1. e4 e5 2. Qh5 Nc6 3. Bc4 Nf6 4. Qxf7# 1-0",
+    });
+
+    window.localStorage.setItem(
+      "open-chess:auth-session",
+      JSON.stringify({
+        token: "jwt-tal",
+        user: {
+          id: "u-tal",
+          username: "Tal",
+          createdAt: "2026-12-04T12:00:00Z",
+          stats: {
+            totalGames: 1,
+            ratedGames: 1,
+            wins: 1,
+            draws: 0,
+            losses: 0,
+            winRate: 100,
+            averageAccuracy: null,
+            reviewedGames: 0,
+          },
+        },
+      }),
+    );
+
+    let patchedAccuracy: { white: number | null; black: number | null } | null = null;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/api/matches/sync")) {
+        return new Response(
+          JSON.stringify({
+            matches: readMatchHistory(),
+            stats: {
+              totalGames: 1,
+              ratedGames: 1,
+              wins: 1,
+              draws: 0,
+              losses: 0,
+              winRate: 100,
+              averageAccuracy: null,
+              reviewedGames: 0,
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/api/matches/saved-m1/accuracy") && init?.method === "PATCH") {
+        patchedAccuracy = JSON.parse(String(init.body));
+        return new Response(
+          JSON.stringify({
+            match: readMatchHistory()[0],
+            stats: {
+              totalGames: 1,
+              ratedGames: 1,
+              wins: 1,
+              draws: 0,
+              losses: 0,
+              winRate: 100,
+              averageAccuracy: patchedAccuracy?.white ?? 90,
+              reviewedGames: 1,
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    });
+
+    const api = createApiClient({ baseUrl: "http://localhost:8080", fetchFn: fetchMock });
+    const analysis = new StubAnalysisEngine();
+
+    render(
+      <MemoryRouter
+        initialEntries={[
+          {
+            pathname: "/learn",
+            state: {
+              matchId: "saved-m1",
+              pgn: "1. e4 e5 2. Qh5 Nc6 3. Bc4 Nf6 4. Qxf7# 1-0",
+              playerColor: "w",
+            },
+          },
+        ]}
+      >
+        <AuthProvider apiClient={api}>
+          <SoundProvider synth={new SilentSynth()}>
+            <LearnPage analysisEngineFactory={() => analysis} analysisMovetimeMs={5} />
+          </SoundProvider>
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(patchedAccuracy).not.toBeNull();
+    });
+    expect(readMatchHistory()[0]?.accuracy?.white).not.toBeNull();
   });
 });

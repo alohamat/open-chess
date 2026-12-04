@@ -1,0 +1,9 @@
+# Environment secrets (keep .env.example tracked)
+.env
+.env.*
+!.env.example
+
+# Go build binaries
+backend/*.exe
+backend/open-chess-server
+backend/bin/

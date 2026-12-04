@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } f
 import { useLocation } from "react-router-dom";
 import { useSound } from "../audio/soundContext";
 import { resolveMoveSound } from "../audio/soundEvents";
+import { useAuth } from "../chess/api/authContext";
 import { boardSnapshotAtFen } from "../chess/boardSnapshot";
 import {
   buildMatchPgn,
@@ -39,7 +40,11 @@ export default function LearnPage({
   analysisMovetimeMs,
 }: LearnPageProps) {
   const location = useLocation();
-  const routeState = location.state as { pgn?: string; playerColor?: Color } | null;
+  const routeState = location.state as {
+    matchId?: string;
+    pgn?: string;
+    playerColor?: Color;
+  } | null;
   const routePgn = routeState?.pgn;
 
   const initialRouteImport = useMemo(() => {
@@ -55,6 +60,10 @@ export default function LearnPage({
   }, [routePgn]);
 
   const { playSound } = useSound();
+  const { recordMatchAccuracy } = useAuth();
+  const [reviewedMatchId, setReviewedMatchId] = useState<string | null>(
+    () => routeState?.matchId ?? null,
+  );
   const [activeTab, setActiveTab] = useState<"puzzles" | "pgn">(() =>
     routePgn ? "pgn" : "puzzles",
   );
@@ -90,6 +99,18 @@ export default function LearnPage({
     pendingAutoStartRef.current = false;
     review.startReview();
   }, [imported, review]);
+
+  const savedReviewKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!reviewedMatchId || !review.summary || review.reviewStatus !== "ready") return;
+    const key = `${reviewedMatchId}:${review.summary.whiteAccuracy}:${review.summary.blackAccuracy}`;
+    if (savedReviewKeyRef.current === key) return;
+    savedReviewKeyRef.current = key;
+    recordMatchAccuracy(reviewedMatchId, {
+      white: review.summary.whiteAccuracy,
+      black: review.summary.blackAccuracy,
+    });
+  }, [recordMatchAccuracy, review.reviewStatus, review.summary, reviewedMatchId]);
 
   const playPlyMoveSound = useCallback(
     (ply: number) => {
@@ -165,6 +186,7 @@ export default function LearnPage({
     try {
       const parsed = parsePgnGame(pgnInput);
       setImportError(null);
+      setReviewedMatchId(null);
       setFlipped(perspective === "b");
       setReviewPending(null);
       pendingAutoStartRef.current = true;
@@ -190,6 +212,7 @@ export default function LearnPage({
   const handleResetImport = () => {
     exitReview();
     pendingAutoStartRef.current = false;
+    setReviewedMatchId(null);
     setImported(null);
     setReviewPending(null);
     setImportError(null);

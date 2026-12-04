@@ -6,11 +6,8 @@ import { resolveMoveSound } from "../audio/soundEvents";
 import { boardSnapshotAtFen } from "../chess/boardSnapshot";
 import { readAutoFlip2P } from "../chess/boardSettings";
 import { useCoachSettings } from "../chess/coachSettingsContext";
-import {
-  saveMatchToHistory,
-  updateMatchAccuracy,
-  type SavedMatch,
-} from "../chess/matchHistory";
+import { useAuth } from "../chess/api/authContext";
+import type { SavedMatch } from "../chess/matchHistory";
 import { extractRoomCode } from "../chess/multiplayer/types";
 import { buildMatchPgn, downloadPgnFile } from "../chess/pgn";
 import { COLOR_NAME } from "../chess/pieces";
@@ -110,6 +107,7 @@ export default function BoardPage({ gameOptions }: BoardPageProps) {
 
   const { soundEnabled, toggleSound, playSound } = useSound();
   const { coachMoveDelayMs } = useCoachSettings();
+  const { user, recordMatch, recordMatchAccuracy } = useAuth();
   const chess = useChessGame({
     ...gameOptions,
     coachMoveDelayMs: gameOptions?.coachMoveDelayMs ?? coachMoveDelayMs,
@@ -192,33 +190,35 @@ export default function BoardPage({ gameOptions }: BoardPageProps) {
       playerColor: chess.playerColor,
     });
 
+    const selfLabel = user?.username ?? "Você";
+
     const whiteName =
       chess.config.mode === "bot"
         ? chess.playerColor === "w"
-          ? "Você"
+          ? selfLabel
           : chess.config.coachMode
             ? "Bot treinador"
             : "Stockfish"
         : chess.config.mode === "online"
           ? chess.playerColor === "w"
-            ? "Você"
+            ? selfLabel
             : "Oponente"
           : "Brancas";
 
     const blackName =
       chess.config.mode === "bot"
         ? chess.playerColor === "b"
-          ? "Você"
+          ? selfLabel
           : chess.config.coachMode
             ? "Bot treinador"
             : "Stockfish"
         : chess.config.mode === "online"
           ? chess.playerColor === "b"
-            ? "Você"
+            ? selfLabel
             : "Oponente"
           : "Pretas";
 
-    saveMatchToHistory({
+    recordMatch({
       id: chess.matchId,
       playedAt: new Date().toISOString(),
       mode: chess.config.mode,
@@ -245,17 +245,23 @@ export default function BoardPage({ gameOptions }: BoardPageProps) {
     chess.roomState.code,
     fens,
     history,
+    recordMatch,
     review.summary,
     status,
+    user?.username,
   ]);
 
+  const recordedAccuracyKeyRef = useRef<string | null>(null);
   useEffect(() => {
     if (!review.summary || status.kind === "playing" || history.length === 0) return;
-    updateMatchAccuracy(chess.matchId, {
+    const key = `${chess.matchId}:${review.summary.whiteAccuracy}:${review.summary.blackAccuracy}`;
+    if (recordedAccuracyKeyRef.current === key) return;
+    recordedAccuracyKeyRef.current = key;
+    recordMatchAccuracy(chess.matchId, {
       white: review.summary.whiteAccuracy,
       black: review.summary.blackAccuracy,
     });
-  }, [chess.matchId, history.length, review.summary, status.kind]);
+  }, [chess.matchId, history.length, recordMatchAccuracy, review.summary, status.kind]);
 
   const handleExportPgn = useCallback(() => {
     if (history.length === 0) return;
@@ -547,7 +553,9 @@ export default function BoardPage({ gameOptions }: BoardPageProps) {
             ) : (
               <SoundOffIcon className="size-5 shrink-0" />
             )}
-            <span className="sr-only">Efeitos sonoros, </span>
+            <span className="sr-only">
+              Efeitos sonoros, {soundEnabled ? "Som: ligado" : "Som: mudo"}
+            </span>
           </button>
         </div>
       </header>

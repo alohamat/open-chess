@@ -4,6 +4,7 @@ import { BrowserRouter } from 'react-router-dom'
 import './index.css'
 import App from './App.tsx'
 import { SoundProvider } from './audio/SoundProvider'
+import { AuthProvider } from './chess/api/AuthProvider'
 import { CoachSettingsProvider } from './chess/CoachSettingsProvider'
 import { ThemeProvider } from './theme/ThemeProvider'
 
@@ -13,11 +14,12 @@ createRoot(document.getElementById('root')!).render(
       <ThemeProvider>
         <SoundProvider>
           <CoachSettingsProvider>
-            <App />
+            <AuthProvider>
+              <App />
+            </AuthProvider>
           </CoachSettingsProvider>
         </SoundProvider>
       </ThemeProvider>
     </BrowserRouter>
   </StrictMode>,
 )
-

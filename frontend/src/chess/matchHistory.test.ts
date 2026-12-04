@@ -2,8 +2,10 @@ import { beforeEach, describe, expect, it } from "vitest";
 import {
   MATCH_HISTORY_STORAGE_KEY,
   clearMatchHistory,
+  computePlayerStats,
   deleteMatchFromHistory,
   readMatchHistory,
+  replaceMatchHistory,
   saveMatchToHistory,
   updateMatchAccuracy,
   type SavedMatch,
@@ -62,5 +64,53 @@ describe("matchHistory", () => {
       JSON.stringify([{ invalid: true }, makeMatch({ id: "valid-1" })]),
     );
     expect(readMatchHistory().map((m) => m.id)).toEqual(["valid-1"]);
+  });
+
+  it("computes personal stats from bot and online matches while keeping totalGames across all modes", () => {
+    const matches: SavedMatch[] = [
+      makeMatch({
+        id: "bot-w",
+        mode: "bot",
+        playerColor: "w",
+        result: "1-0",
+        accuracy: { white: 90, black: 70 },
+      }),
+      makeMatch({
+        id: "online-l",
+        mode: "online",
+        playerColor: "b",
+        result: "1-0",
+        accuracy: { white: 94, black: 80.5 },
+      }),
+      makeMatch({
+        id: "bot-d",
+        mode: "bot",
+        playerColor: "w",
+        result: "1/2-1/2",
+        accuracy: null,
+      }),
+      makeMatch({
+        id: "local-game",
+        mode: "local",
+        playerColor: "w",
+        result: "1-0",
+        accuracy: { white: 15, black: 15 },
+      }),
+    ];
+
+    replaceMatchHistory(matches);
+    expect(readMatchHistory()).toHaveLength(4);
+
+    const stats = computePlayerStats(matches);
+    expect(stats).toEqual({
+      totalGames: 4,
+      ratedGames: 3,
+      wins: 1,
+      draws: 1,
+      losses: 1,
+      winRate: 33.3,
+      averageAccuracy: 85.3,
+      reviewedGames: 2,
+    });
   });
 });

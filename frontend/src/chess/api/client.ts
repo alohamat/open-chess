@@ -1,0 +1,168 @@
+import type {
+  PlayerStats,
+  SavedMatch,
+  SavedMatchAccuracy,
+} from "../matchHistory";
+import type { AuthSession, AuthUser } from "./types";
+
+export class ApiHttpError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "ApiHttpError";
+    this.status = status;
+  }
+}
+
+export interface ApiClient {
+  register(username: string, password: string): Promise<AuthSession>;
+  login(username: string, password: string): Promise<AuthSession>;
+  getMe(token: string): Promise<{ user: AuthUser }>;
+  listMatches(token: string): Promise<{ matches: SavedMatch[]; stats: PlayerStats }>;
+  createMatch(
+    token: string,
+    match: SavedMatch,
+  ): Promise<{ match: SavedMatch; stats: PlayerStats }>;
+  syncMatches(
+    token: string,
+    matches: SavedMatch[],
+  ): Promise<{ matches: SavedMatch[]; stats: PlayerStats }>;
+  updateMatchAccuracy(
+    token: string,
+    matchId: string,
+    accuracy: SavedMatchAccuracy,
+  ): Promise<{ match: SavedMatch; stats: PlayerStats }>;
+  deleteMatch(token: string, matchId: string): Promise<{ stats: PlayerStats }>;
+  clearMatches(token: string): Promise<{ stats: PlayerStats }>;
+}
+
+export interface CreateApiClientOptions {
+  baseUrl?: string;
+  fetchFn?: typeof fetch;
+}
+
+export function createApiClient(options?: CreateApiClientOptions): ApiClient {
+  const rawBase =
+    options?.baseUrl ??
+    (typeof import.meta.env.VITE_API_BASE_URL === "string"
+      ? import.meta.env.VITE_API_BASE_URL
+      : "");
+  const baseUrl = rawBase.replace(/\/+$/, "");
+  const fetchImpl = options?.fetchFn ?? ((input: RequestInfo | URL, init?: RequestInit) => fetch(input, init));
+
+  async function request<T>(
+    path: string,
+    init: RequestInit & { token?: string },
+  ): Promise<T> {
+    const headers: Record<string, string> = {};
+    if (init.body !== undefined) {
+      headers["Content-Type"] = "application/json";
+    }
+    if (init.token) {
+      headers.Authorization = `Bearer ${init.token}`;
+    }
+
+    const res = await fetchImpl(`${baseUrl}${path}`, {
+      ...init,
+      headers: {
+        ...headers,
+        ...(init.headers as Record<string, string> | undefined),
+      },
+    });
+
+    const text = await res.text();
+    let data: unknown = null;
+    if (text) {
+      try {
+        data = JSON.parse(text);
+      } catch {
+        data = null;
+      }
+    }
+
+    if (!res.ok) {
+      const errMessage =
+        typeof data === "object" &&
+        data !== null &&
+        "error" in data &&
+        typeof (data as { error: unknown }).error === "string"
+          ? (data as { error: string }).error
+          : `Falha na comunicação com o servidor (${res.status}).`;
+      throw new ApiHttpError(res.status, errMessage);
+    }
+
+    return data as T;
+  }
+
+  return {
+    register(username, password) {
+      return request<AuthSession>("/api/auth/register", {
+        method: "POST",
+        body: JSON.stringify({ username, password }),
+      });
+    },
+    login(username, password) {
+      return request<AuthSession>("/api/auth/login", {
+        method: "POST",
+        body: JSON.stringify({ username, password }),
+      });
+    },
+    getMe(token) {
+      return request<{ user: AuthUser }>("/api/me", {
+        method: "GET",
+        token,
+      });
+    },
+    listMatches(token) {
+      return request<{ matches: SavedMatch[]; stats: PlayerStats }>("/api/matches", {
+        method: "GET",
+        token,
+      });
+    },
+    createMatch(token, match) {
+      return request<{ match: SavedMatch; stats: PlayerStats }>("/api/matches", {
+        method: "POST",
+        token,
+        body: JSON.stringify(match),
+      });
+    },
+    syncMatches(token, matches) {
+      return request<{ matches: SavedMatch[]; stats: PlayerStats }>(
+        "/api/matches/sync",
+        {
+          method: "POST",
+          token,
+          body: JSON.stringify({ matches }),
+        },
+      );
+    },
+    updateMatchAccuracy(token, matchId, accuracy) {
+      return request<{ match: SavedMatch; stats: PlayerStats }>(
+        `/api/matches/${encodeURIComponent(matchId)}/accuracy`,
+        {
+          method: "PATCH",
+          token,
+          body: JSON.stringify(accuracy),
+        },
+      );
+    },
+    deleteMatch(token, matchId) {
+      return request<{ stats: PlayerStats }>(
+        `/api/matches/${encodeURIComponent(matchId)}`,
+        {
+          method: "DELETE",
+          token,
+        },
+      );
+    },
+    clearMatches(token) {
+      return request<{ stats: PlayerStats }>("/api/matches", {
+        method: "DELETE",
+        token,
+      });
+    },
+  };
+}
+
+export const defaultApiClient = createApiClient();
