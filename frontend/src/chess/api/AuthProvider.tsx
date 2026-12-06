@@ -7,13 +7,22 @@ import {
   type ReactNode,
 } from "react";
 import {
+  addPendingMatchDeletion,
+  applyPlayerStatsDelta,
   clearMatchHistory,
+  clearPendingClearAllMatches,
+  clearPendingMatchDeletions,
   computePlayerStats,
   deleteMatchFromHistory,
+  markPendingClearAllMatches,
   readMatchHistory,
+  readMatchHistoryOwner,
+  readPendingMatchDeletions,
+  removePendingMatchDeletion,
   replaceMatchHistory,
   saveMatchToHistory,
   updateMatchAccuracy,
+  writeMatchHistoryOwner,
   type PlayerStats,
   type SavedMatch,
   type SavedMatchAccuracy,
@@ -48,9 +57,24 @@ export function AuthProvider({
   const [isAuthenticating, setIsAuthenticating] = useState(false);
 
   const sessionRef = useRef<AuthSession | null>(session);
+  const pendingMatchOpsRef = useRef<Map<string, Promise<boolean>>>(new Map());
   useEffect(() => {
     sessionRef.current = session;
   }, [session]);
+
+  const enqueueMatchOp = useCallback(
+    (matchId: string, task: (prevOk: boolean) => Promise<boolean>) => {
+      const prev = pendingMatchOpsRef.current.get(matchId);
+      const next = prev ? prev.then(task, () => task(false)) : task(true);
+      pendingMatchOpsRef.current.set(matchId, next);
+      void next.finally(() => {
+        if (pendingMatchOpsRef.current.get(matchId) === next) {
+          pendingMatchOpsRef.current.delete(matchId);
+        }
+      });
+    },
+    [],
+  );
 
   const persistSessionUpdate = useCallback(
     (nextSession: AuthSession | null, nextStats?: PlayerStats | null) => {
@@ -77,11 +101,18 @@ export function AuthProvider({
 
   const handleApiFailure = useCallback(
     (err: unknown) => {
-      if (err instanceof ApiHttpError && err.status === 401) {
-        persistSessionUpdate(null);
-        setSyncStatus("idle");
-        setAuthError("Sua sessão expirou. Entre novamente para sincronizar.");
-        return;
+      if (err instanceof ApiHttpError) {
+        if (err.status === 401) {
+          persistSessionUpdate(null);
+          setSyncStatus("idle");
+          setAuthError("Sua sessão expirou. Entre novamente para sincronizar.");
+          return;
+        }
+        if (err.status >= 400 && err.status < 500) {
+          setSyncStatus("idle");
+          setAuthError(err.message);
+          return;
+        }
       }
       setSyncStatus("offline");
     },
@@ -92,14 +123,41 @@ export function AuthProvider({
     async (activeSession: AuthSession) => {
       setSyncStatus("syncing");
       try {
+        const pending = readPendingMatchDeletions();
+        if (pending.clearAll) {
+          await apiClient.clearMatches(activeSession.token);
+          if (sessionRef.current?.token !== activeSession.token) return;
+          clearPendingClearAllMatches();
+        }
+
+        const remainingDeletes = readPendingMatchDeletions().deletedIds;
+        for (const deletedId of remainingDeletes) {
+          if (sessionRef.current?.token !== activeSession.token) return;
+          try {
+            await apiClient.deleteMatch(activeSession.token, deletedId);
+          } catch (err) {
+            if (!(err instanceof ApiHttpError && err.status === 404)) {
+              throw err;
+            }
+          }
+          if (sessionRef.current?.token !== activeSession.token) return;
+          removePendingMatchDeletion(deletedId);
+        }
+
+        if (sessionRef.current?.token !== activeSession.token) return;
         const localMatches = readMatchHistory();
         const synced = await apiClient.syncMatches(activeSession.token, localMatches);
+        if (sessionRef.current?.token !== activeSession.token) return;
+        writeMatchHistoryOwner(activeSession.user.id);
         const stored = replaceMatchHistory(synced.matches);
         setMatches(stored);
         persistSessionUpdate(activeSession, synced.stats);
+        setAuthError(null);
         setSyncStatus("synced");
       } catch (err) {
-        handleApiFailure(err);
+        if (sessionRef.current?.token === activeSession.token) {
+          handleApiFailure(err);
+        }
       }
     },
     [apiClient, handleApiFailure, persistSessionUpdate],
@@ -111,18 +169,8 @@ export function AuthProvider({
     initialHydratedRef.current = true;
     const initialSession = sessionRef.current;
     if (!initialSession) return;
-
-    void apiClient
-      .syncMatches(initialSession.token, readMatchHistory())
-      .then((synced) => {
-        if (sessionRef.current?.token !== initialSession.token) return;
-        const stored = replaceMatchHistory(synced.matches);
-        setMatches(stored);
-        persistSessionUpdate(initialSession, synced.stats);
-        setSyncStatus("synced");
-      })
-      .catch(handleApiFailure);
-  }, [apiClient, handleApiFailure, persistSessionUpdate]);
+    void runSyncForSession(initialSession);
+  }, [runSyncForSession]);
 
   const authenticate = useCallback(
     async (mode: "login" | "register", username: string, password: string) => {
@@ -133,12 +181,26 @@ export function AuthProvider({
           mode === "login"
             ? await apiClient.login(username, password)
             : await apiClient.register(username, password);
+        const previousOwner = readMatchHistoryOwner();
+        if (previousOwner && previousOwner !== nextSession.user.id) {
+          clearMatchHistory();
+          clearPendingMatchDeletions();
+          setMatches([]);
+        }
+        writeMatchHistoryOwner(nextSession.user.id);
         persistSessionUpdate(nextSession, nextSession.user.stats);
         await runSyncForSession(nextSession);
         return true;
       } catch (err) {
         if (err instanceof ApiHttpError) {
           setAuthError(err.message);
+        } else if (
+          err instanceof Error &&
+          (err.name === "TimeoutError" || err.name === "AbortError")
+        ) {
+          setAuthError(
+            "Tempo limite excedido ao conectar ao servidor. Tente novamente.",
+          );
         } else {
           setAuthError(
             "Não foi possível conectar ao servidor Go. Verifique se o backend está em execução.",
@@ -164,6 +226,11 @@ export function AuthProvider({
   );
 
   const logout = useCallback(() => {
+    pendingMatchOpsRef.current.clear();
+    clearMatchHistory();
+    clearPendingMatchDeletions();
+    writeMatchHistoryOwner(null);
+    setMatches([]);
     persistSessionUpdate(null);
     setAuthError(null);
     setSyncStatus("idle");
@@ -177,65 +244,120 @@ export function AuthProvider({
 
   const recordMatch = useCallback(
     (match: SavedMatch) => {
+      removePendingMatchDeletion(match.id);
+      const previousMatches = readMatchHistory();
+      const previousMatch = previousMatches.find((item) => item.id === match.id) ?? null;
       const nextLocal = saveMatchToHistory(match);
       setMatches(nextLocal);
       const active = sessionRef.current;
       if (!active) return;
 
-      setRemoteStats(computePlayerStats(nextLocal));
+      writeMatchHistoryOwner(active.user.id);
+      setRemoteStats((prev) =>
+        !prev || prev.totalGames <= previousMatches.length
+          ? computePlayerStats(nextLocal)
+          : applyPlayerStatsDelta(prev, previousMatch, match),
+      );
       setSyncStatus("syncing");
-      void apiClient
-        .createMatch(active.token, match)
-        .then((res) => {
-          if (sessionRef.current?.token !== active.token) return;
+      enqueueMatchOp(match.id, async () => {
+        if (sessionRef.current?.token !== active.token) return false;
+        try {
+          const res = await apiClient.createMatch(active.token, match);
+          if (sessionRef.current?.token !== active.token) return false;
           persistSessionUpdate(sessionRef.current, res.stats);
+          setAuthError(null);
           setSyncStatus("synced");
-        })
-        .catch(handleApiFailure);
+          return true;
+        } catch (err) {
+          if (sessionRef.current?.token === active.token) {
+            handleApiFailure(err);
+          }
+          return false;
+        }
+      });
     },
-    [apiClient, handleApiFailure, persistSessionUpdate],
+    [apiClient, enqueueMatchOp, handleApiFailure, persistSessionUpdate],
   );
 
   const recordMatchAccuracy = useCallback(
     (id: string, accuracy: SavedMatchAccuracy) => {
+      const previousMatches = readMatchHistory();
+      const previousMatch = previousMatches.find((item) => item.id === id) ?? null;
       const nextLocal = updateMatchAccuracy(id, accuracy);
       setMatches(nextLocal);
       const active = sessionRef.current;
       if (!active) return;
 
-      setRemoteStats(computePlayerStats(nextLocal));
+      const updatedMatch = previousMatch ? { ...previousMatch, accuracy } : null;
+      setRemoteStats((prev) =>
+        !prev || prev.totalGames <= previousMatches.length
+          ? computePlayerStats(nextLocal)
+          : previousMatch && updatedMatch
+            ? applyPlayerStatsDelta(prev, previousMatch, updatedMatch)
+            : prev,
+      );
       setSyncStatus("syncing");
-      void apiClient
-        .updateMatchAccuracy(active.token, id, accuracy)
-        .then((res) => {
-          if (sessionRef.current?.token !== active.token) return;
+      enqueueMatchOp(id, async (prevOk) => {
+        if (!prevOk || sessionRef.current?.token !== active.token) return false;
+        try {
+          const res = await apiClient.updateMatchAccuracy(active.token, id, accuracy);
+          if (sessionRef.current?.token !== active.token) return false;
           persistSessionUpdate(sessionRef.current, res.stats);
+          setAuthError(null);
           setSyncStatus("synced");
-        })
-        .catch(handleApiFailure);
+          return true;
+        } catch (err) {
+          if (sessionRef.current?.token === active.token) {
+            handleApiFailure(err);
+          }
+          return false;
+        }
+      });
     },
-    [apiClient, handleApiFailure, persistSessionUpdate],
+    [apiClient, enqueueMatchOp, handleApiFailure, persistSessionUpdate],
   );
 
   const removeMatch = useCallback(
     (id: string) => {
+      const previousMatches = readMatchHistory();
+      const previousMatch = previousMatches.find((item) => item.id === id) ?? null;
       const nextLocal = deleteMatchFromHistory(id);
       setMatches(nextLocal);
       const active = sessionRef.current;
       if (!active) return;
 
-      setRemoteStats(computePlayerStats(nextLocal));
+      addPendingMatchDeletion(id);
+      setRemoteStats((prev) =>
+        !prev || prev.totalGames <= previousMatches.length
+          ? computePlayerStats(nextLocal)
+          : previousMatch
+            ? applyPlayerStatsDelta(prev, previousMatch, null)
+            : prev,
+      );
       setSyncStatus("syncing");
-      void apiClient
-        .deleteMatch(active.token, id)
-        .then((res) => {
-          if (sessionRef.current?.token !== active.token) return;
+      enqueueMatchOp(id, async () => {
+        if (sessionRef.current?.token !== active.token) return false;
+        try {
+          const res = await apiClient.deleteMatch(active.token, id);
+          if (sessionRef.current?.token !== active.token) return false;
+          removePendingMatchDeletion(id);
           persistSessionUpdate(sessionRef.current, res.stats);
+          setAuthError(null);
           setSyncStatus("synced");
-        })
-        .catch(handleApiFailure);
+          return true;
+        } catch (err) {
+          if (sessionRef.current?.token !== active.token) return false;
+          if (err instanceof ApiHttpError && err.status === 404) {
+            removePendingMatchDeletion(id);
+            setSyncStatus("synced");
+            return true;
+          }
+          handleApiFailure(err);
+          return false;
+        }
+      });
     },
-    [apiClient, handleApiFailure, persistSessionUpdate],
+    [apiClient, enqueueMatchOp, handleApiFailure, persistSessionUpdate],
   );
 
   const clearAllMatches = useCallback(() => {
@@ -244,6 +366,7 @@ export function AuthProvider({
     const active = sessionRef.current;
     if (!active) return;
 
+    markPendingClearAllMatches();
     const emptyStats = computePlayerStats([]);
     setRemoteStats(emptyStats);
     setSyncStatus("syncing");
@@ -251,17 +374,22 @@ export function AuthProvider({
       .clearMatches(active.token)
       .then((res) => {
         if (sessionRef.current?.token !== active.token) return;
+        clearPendingClearAllMatches();
         persistSessionUpdate(sessionRef.current, res.stats);
+        setAuthError(null);
         setSyncStatus("synced");
       })
-      .catch(handleApiFailure);
+      .catch((err) => {
+        if (sessionRef.current?.token === active.token) {
+          handleApiFailure(err);
+        }
+      });
   }, [apiClient, handleApiFailure, persistSessionUpdate]);
 
   const clearAuthError = useCallback(() => setAuthError(null), []);
 
   const localStats = useMemo(() => computePlayerStats(matches), [matches]);
-  const effectiveStats =
-    session && syncStatus === "synced" && remoteStats ? remoteStats : localStats;
+  const effectiveStats = session && remoteStats ? remoteStats : localStats;
 
   const value = useMemo<AuthContextValue>(
     () => ({

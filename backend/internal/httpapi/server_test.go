@@ -257,3 +257,52 @@ func TestHTTPAPI_EndToEndFlow(t *testing.T) {
 	}
 	clearResp.Body.Close()
 }
+
+func TestHTTPAPI_DeletedOrUnknownUserReturns401(t *testing.T) {
+	mem := store.NewMemoryStore()
+	tokens := auth.NewTokenManager("test-secret", time.Hour)
+	handler := httpapi.NewHandler(mem, tokens, []string{"http://localhost:5173"})
+	srv := httptest.NewServer(handler)
+	defer srv.Close()
+
+	client := srv.Client()
+	orphanToken, err := tokens.IssueToken("507f1f77bcf86cd799439011", "GhostUser")
+	if err != nil {
+		t.Fatalf("issue token: %v", err)
+	}
+
+	matchBody := map[string]any{
+		"id":            "orphan-m1",
+		"playedAt":      "2026-12-04T15:00:00.000Z",
+		"mode":          "bot",
+		"opponentLabel": "Stockfish",
+		"playerColor":   "w",
+		"whiteName":     "GhostUser",
+		"blackName":     "Stockfish",
+		"result":        "1-0",
+		"resultReason":  "Xeque-mate",
+		"timeControl":   "5+0",
+		"movesCount":    10,
+		"pgn":           "1. e4 e5 1-0",
+	}
+
+	postResp := doJSON(t, client, http.MethodPost, srv.URL+"/api/matches", orphanToken, matchBody)
+	if postResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on POST /api/matches for missing user, got %d", postResp.StatusCode)
+	}
+	postResp.Body.Close()
+
+	syncResp := doJSON(t, client, http.MethodPost, srv.URL+"/api/matches/sync", orphanToken, map[string]any{
+		"matches": []map[string]any{matchBody},
+	})
+	if syncResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on POST /api/matches/sync for missing user, got %d", syncResp.StatusCode)
+	}
+	syncResp.Body.Close()
+
+	clearResp := doJSON(t, client, http.MethodDelete, srv.URL+"/api/matches", orphanToken, nil)
+	if clearResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on DELETE /api/matches for missing user, got %d", clearResp.StatusCode)
+	}
+	clearResp.Body.Close()
+}

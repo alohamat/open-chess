@@ -1,7 +1,7 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BotEngine, ChooseMoveRequest, UciMove } from "./bot/types";
-import { useChessGame } from "./useChessGame";
+import { CURRENT_MATCH_STORAGE_KEY, useChessGame } from "./useChessGame";
 
 interface PendingCall {
   req: ChooseMoveRequest;
@@ -294,5 +294,40 @@ describe("useChessGame bot lifecycle (#10)", () => {
       result.current.tryMove("e2", "e4");
     });
     expect(result.current.flipped).toBe(false);
+  });
+
+  it("persists open-chess:current-match once per state change when persistMatch is enabled (#27)", () => {
+    window.localStorage.removeItem(CURRENT_MATCH_STORAGE_KEY);
+    const setItemSpy = vi.spyOn(Storage.prototype, "setItem");
+    const countMatchWrites = () =>
+      setItemSpy.mock.calls.filter(([key]) => key === CURRENT_MATCH_STORAGE_KEY).length;
+
+    try {
+      const engine = new ControllableBotEngine();
+      const { result } = renderHook(() =>
+        useChessGame({
+          engineFactory: () => engine,
+          minBotMoveMs: 0,
+          persistMatch: true,
+        }),
+      );
+
+      expect(countMatchWrites()).toBe(1);
+
+      setItemSpy.mockClear();
+      act(() => {
+        result.current.startMatch({ mode: "local" });
+      });
+      expect(countMatchWrites()).toBe(1);
+
+      setItemSpy.mockClear();
+      act(() => {
+        expect(result.current.tryMove("e2", "e4")).toBe(true);
+      });
+      expect(countMatchWrites()).toBe(1);
+    } finally {
+      setItemSpy.mockRestore();
+      window.localStorage.removeItem(CURRENT_MATCH_STORAGE_KEY);
+    }
   });
 });

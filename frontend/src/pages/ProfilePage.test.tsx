@@ -224,4 +224,69 @@ describe("ProfilePage & Match History (#21)", () => {
     });
     expect(screen.getByRole("button", { name: /Sincronizar agora/i })).toBeInTheDocument();
   });
+
+  it("surfaces 4xx sync error alert when logged in without marking offline (#27)", async () => {
+    const user = userEvent.setup();
+    const emptyStats = {
+      totalGames: 0,
+      ratedGames: 0,
+      wins: 0,
+      draws: 0,
+      losses: 0,
+      winRate: 0,
+      averageAccuracy: null,
+      reviewedGames: 0,
+    };
+    window.localStorage.setItem(
+      "open-chess:auth-session",
+      JSON.stringify({
+        token: "jwt-400",
+        user: {
+          id: "u-400",
+          username: "Smyslov",
+          createdAt: "2026-12-04T12:00:00Z",
+          stats: emptyStats,
+        },
+      }),
+    );
+
+    let firstSync = true;
+    const api = createApiClient({
+      baseUrl: "http://localhost:8080",
+      fetchFn: async () => {
+        if (firstSync) {
+          firstSync = false;
+          return new Response(JSON.stringify({ matches: [], stats: emptyStats }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return new Response(JSON.stringify({ error: "Lote de partidas inválido." }), {
+          status: 400,
+          headers: { "Content-Type": "application/json" },
+        });
+      },
+    });
+
+    render(
+      <MemoryRouter initialEntries={["/profile"]}>
+        <AuthProvider apiClient={api}>
+          <Routes>
+            <Route path="/profile" element={<ProfilePage />} />
+          </Routes>
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(/Sincronizado com o servidor/i)).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole("button", { name: /Sincronizar agora/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent("Lote de partidas inválido.");
+    });
+    expect(screen.queryByText(/Modo offline/i)).not.toBeInTheDocument();
+  });
 });

@@ -102,7 +102,13 @@ export default function LearnPage({
 
   const savedReviewKeyRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!reviewedMatchId || !review.summary || review.reviewStatus !== "ready") return;
+    if (
+      !reviewedMatchId ||
+      review.reviewStatus !== "ready" ||
+      (review.summary.whiteAccuracy === null && review.summary.blackAccuracy === null)
+    ) {
+      return;
+    }
     const key = `${reviewedMatchId}:${review.summary.whiteAccuracy}:${review.summary.blackAccuracy}`;
     if (savedReviewKeyRef.current === key) return;
     savedReviewKeyRef.current = key;

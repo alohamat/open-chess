@@ -229,6 +229,10 @@ func (s *Server) handleCreateMatch(w http.ResponseWriter, r *http.Request) {
 	}
 	saved, st, err := s.store.UpsertMatch(r.Context(), match)
 	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusUnauthorized, "Conta não encontrada.")
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "Não foi possível salvar a partida.")
 		return
 	}
@@ -258,6 +262,10 @@ func (s *Server) handleSyncMatches(w http.ResponseWriter, r *http.Request) {
 	}
 	list, st, err := s.store.SyncMatches(r.Context(), uid, converted)
 	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusUnauthorized, "Conta não encontrada.")
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "Não foi possível sincronizar as partidas.")
 		return
 	}
@@ -318,6 +326,10 @@ func (s *Server) handleDeleteMatch(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleClearMatches(w http.ResponseWriter, r *http.Request) {
 	st, err := s.store.ClearMatches(r.Context(), currentUserID(r))
 	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusUnauthorized, "Conta não encontrada.")
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "Não foi possível limpar o histórico.")
 		return
 	}

@@ -1,13 +1,23 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   MATCH_HISTORY_STORAGE_KEY,
+  PENDING_DELETIONS_STORAGE_KEY,
+  addPendingMatchDeletion,
+  applyPlayerStatsDelta,
   clearMatchHistory,
+  clearPendingClearAllMatches,
+  clearPendingMatchDeletions,
   computePlayerStats,
   deleteMatchFromHistory,
+  markPendingClearAllMatches,
   readMatchHistory,
+  readMatchHistoryOwner,
+  readPendingMatchDeletions,
+  removePendingMatchDeletion,
   replaceMatchHistory,
   saveMatchToHistory,
   updateMatchAccuracy,
+  writeMatchHistoryOwner,
   type SavedMatch,
 } from "./matchHistory";
 
@@ -112,5 +122,78 @@ describe("matchHistory", () => {
       averageAccuracy: 85.3,
       reviewedGames: 2,
     });
+  });
+
+  it("tracks pending deletion tombstones and history owner cleanly (#27)", () => {
+    expect(readPendingMatchDeletions()).toEqual({ deletedIds: [], clearAll: false });
+    expect(readMatchHistoryOwner()).toBeNull();
+
+    addPendingMatchDeletion("m-1");
+    addPendingMatchDeletion("m-1");
+    addPendingMatchDeletion("m-2");
+    expect(readPendingMatchDeletions()).toEqual({
+      deletedIds: ["m-1", "m-2"],
+      clearAll: false,
+    });
+
+    removePendingMatchDeletion("m-1");
+    expect(readPendingMatchDeletions()).toEqual({
+      deletedIds: ["m-2"],
+      clearAll: false,
+    });
+
+    markPendingClearAllMatches();
+    expect(readPendingMatchDeletions()).toEqual({
+      deletedIds: [],
+      clearAll: true,
+    });
+
+    clearPendingClearAllMatches();
+    expect(window.localStorage.getItem(PENDING_DELETIONS_STORAGE_KEY)).toBeNull();
+
+    window.localStorage.setItem(PENDING_DELETIONS_STORAGE_KEY, "{broken");
+    expect(readPendingMatchDeletions()).toEqual({ deletedIds: [], clearAll: false });
+    clearPendingMatchDeletions();
+
+    writeMatchHistoryOwner("user-42");
+    expect(readMatchHistoryOwner()).toBe("user-42");
+    writeMatchHistoryOwner(null);
+    expect(readMatchHistoryOwner()).toBeNull();
+  });
+
+  it("applies incremental stats deltas accurately for add, accuracy update, and delete (#27)", () => {
+    const base = {
+      totalGames: 150,
+      ratedGames: 140,
+      wins: 70,
+      draws: 20,
+      losses: 50,
+      winRate: 50,
+      averageAccuracy: 80,
+      reviewedGames: 10,
+    };
+
+    const mNew = makeMatch({
+      id: "m-151",
+      mode: "bot",
+      playerColor: "w",
+      result: "1-0",
+      accuracy: null,
+    });
+    const afterAdd = applyPlayerStatsDelta(base, null, mNew);
+    expect(afterAdd.totalGames).toBe(151);
+    expect(afterAdd.ratedGames).toBe(141);
+    expect(afterAdd.wins).toBe(71);
+    expect(afterAdd.reviewedGames).toBe(10);
+    expect(afterAdd.averageAccuracy).toBe(80);
+
+    const mReviewed = { ...mNew, accuracy: { white: 91, black: 70 } };
+    const afterReview = applyPlayerStatsDelta(afterAdd, mNew, mReviewed);
+    expect(afterReview.totalGames).toBe(151);
+    expect(afterReview.reviewedGames).toBe(11);
+    expect(afterReview.averageAccuracy).toBe(81);
+
+    const afterDelete = applyPlayerStatsDelta(afterReview, mReviewed, null);
+    expect(afterDelete).toEqual(base);
   });
 });

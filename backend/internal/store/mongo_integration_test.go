@@ -10,6 +10,7 @@ import (
 
 	"github.com/alohamat/open-chess/backend/internal/model"
 	"github.com/alohamat/open-chess/backend/internal/store"
+	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
 func TestMongoStore_Integration(t *testing.T) {
@@ -96,5 +97,21 @@ func TestMongoStore_Integration(t *testing.T) {
 	}
 	if reloadedUser.Stats.Wins != 1 || reloadedUser.Stats.AverageAccuracy == nil || *reloadedUser.Stats.AverageAccuracy != 94.2 {
 		t.Fatalf("expected persisted stats in users collection, got %+v", reloadedUser.Stats)
+	}
+
+	// Verify UpsertMatch and SyncMatches reject missing users without inserting orphan match docs (#27)
+	missingUserID := bson.NewObjectID().Hex()
+	orphanMatch := m1
+	orphanMatch.ID = "orphan-match-1"
+	orphanMatch.UserID = missingUserID
+
+	if _, _, err := ms.UpsertMatch(ctx, orphanMatch); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound on UpsertMatch for missing user, got %v", err)
+	}
+	if _, _, err := ms.SyncMatches(ctx, missingUserID, []model.Match{orphanMatch}); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound on SyncMatches for missing user, got %v", err)
+	}
+	if _, _, err := ms.UpdateMatchAccuracy(ctx, missingUserID, orphanMatch.ID, model.MatchAccuracy{White: &w}); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("expected no orphan match document to exist for missing user, got err=%v", err)
 	}
 }
