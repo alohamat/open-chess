@@ -13,6 +13,12 @@ const (
 	ModeLocal  MatchMode = "local"
 	ModeBot    MatchMode = "bot"
 	ModeOnline MatchMode = "online"
+
+	MaxPGNLength           = 65536
+	MaxOpponentLabelLength = 120
+	MaxPlayerNameLength    = 80
+	MaxResultReasonLength  = 120
+	MaxTimeControlLength   = 64
 )
 
 var usernameRegex = regexp.MustCompile(`^[a-zA-Z0-9_-]{3,24}$`)
@@ -119,6 +125,29 @@ func (in MatchInput) ToMatch(userID string) (Match, error) {
 	if strings.TrimSpace(in.PGN) == "" {
 		return Match{}, errors.New("PGN da partida é obrigatório.")
 	}
+	if len(in.PGN) > MaxPGNLength {
+		return Match{}, errors.New("PGN da partida excede o tamanho máximo permitido.")
+	}
+	opponentLabel := strings.TrimSpace(in.OpponentLabel)
+	if len(opponentLabel) > MaxOpponentLabelLength {
+		return Match{}, errors.New("Identificação do oponente excede o tamanho máximo permitido.")
+	}
+	whiteName := strings.TrimSpace(in.WhiteName)
+	if len(whiteName) > MaxPlayerNameLength {
+		return Match{}, errors.New("Nome das Brancas excede o tamanho máximo permitido.")
+	}
+	blackName := strings.TrimSpace(in.BlackName)
+	if len(blackName) > MaxPlayerNameLength {
+		return Match{}, errors.New("Nome das Pretas excede o tamanho máximo permitido.")
+	}
+	resultReason := strings.TrimSpace(in.ResultReason)
+	if len(resultReason) > MaxResultReasonLength {
+		return Match{}, errors.New("Motivo do resultado excede o tamanho máximo permitido.")
+	}
+	timeControl := strings.TrimSpace(in.TimeControl)
+	if len(timeControl) > MaxTimeControlLength {
+		return Match{}, errors.New("Controle de tempo excede o tamanho máximo permitido.")
+	}
 	if err := ValidateAccuracy(in.Accuracy); err != nil {
 		return Match{}, err
 	}
@@ -140,13 +169,13 @@ func (in MatchInput) ToMatch(userID string) (Match, error) {
 		UserID:        userID,
 		PlayedAt:      playedAt,
 		Mode:          in.Mode,
-		OpponentLabel: strings.TrimSpace(in.OpponentLabel),
+		OpponentLabel: opponentLabel,
 		PlayerColor:   in.PlayerColor,
-		WhiteName:     strings.TrimSpace(in.WhiteName),
-		BlackName:     strings.TrimSpace(in.BlackName),
+		WhiteName:     whiteName,
+		BlackName:     blackName,
 		Result:        in.Result,
-		ResultReason:  strings.TrimSpace(in.ResultReason),
-		TimeControl:   strings.TrimSpace(in.TimeControl),
+		ResultReason:  resultReason,
+		TimeControl:   timeControl,
 		MovesCount:    in.MovesCount,
 		Accuracy:      in.Accuracy,
 		PGN:           in.PGN,

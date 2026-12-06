@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/alohamat/open-chess/backend/internal/auth"
+	"golang.org/x/crypto/bcrypt"
 )
 
 func TestPasswordHashAndVerify(t *testing.T) {
@@ -41,5 +42,18 @@ func TestTokenManager_IssueAndParse(t *testing.T) {
 	other := auth.NewTokenManager("wrong-secret", time.Hour)
 	if _, err := other.ParseToken(token); err == nil {
 		t.Fatal("expected signature error with different secret")
+	}
+}
+
+func TestCheckDummyPassword_UsesDefaultBcryptCost(t *testing.T) {
+	cost, err := auth.DummyPasswordHashCost()
+	if err != nil {
+		t.Fatalf("expected valid dummy bcrypt hash, got error: %v", err)
+	}
+	if cost != bcrypt.DefaultCost {
+		t.Fatalf("expected dummy hash cost %d, got %d", bcrypt.DefaultCost, cost)
+	}
+	if err := auth.CheckDummyPassword("any-password-123"); err == nil {
+		t.Fatal("expected dummy password check to fail, got nil")
 	}
 }

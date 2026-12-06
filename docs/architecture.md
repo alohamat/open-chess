@@ -10,13 +10,13 @@ This document describes the verified architecture of **open-chess**.
 - `AGENTS.md` - Entry-point instructions for AI agents.
 
 ## Backend Structure (`backend/`)
-- **`cmd/server/main.go`**: Server entrypoint configuring MongoDB connection, indexes, JWT manager, HTTP server timeouts, and graceful shutdown.
-- **`internal/config/`**: Environment configuration (`PORT`, `MONGO_URI`, `MONGO_DB`, `JWT_SECRET`, `CORS_ORIGINS`).
-- **`internal/model/`**: Domain types (`User`, `PlayerStats`, `Match`, `MatchAccuracy`, `MatchInput`) and input validation.
+- **`cmd/server/main.go`**: Server entrypoint configuring fail-closed environment validation, structured `log/slog` logging, MongoDB connection (with redacted URI logging), indexes, JWT manager, HTTP server timeouts, and graceful shutdown.
+- **`internal/config/`**: Environment configuration (`APP_ENV`, `PORT`, `MONGO_URI`, `MONGO_DB`, `JWT_SECRET`, `JWT_TTL`, `CORS_ORIGINS`, `TRUST_PROXY`) with fail-closed validation outside local development.
+- **`internal/model/`**: Domain types (`User`, `PlayerStats`, `Match`, `MatchAccuracy`, `MatchInput`) and input validation (including field length bounds).
 - **`internal/stats/`**: Pure deterministic calculator (`ComputePlayerStats`) computing total games plus rated W/D/L, win rate (`%`), and average accuracy (`%`) across `bot` and `online` matches.
-- **`internal/auth/`**: Password hashing (`bcrypt`) and `HS256` JWT token issuance/validation (`golang-jwt/jwt/v5`).
+- **`internal/auth/`**: Password hashing (`bcrypt`), constant-time dummy `bcrypt` verification for unknown usernames, and `HS256` JWT token issuance/validation (`golang-jwt/jwt/v5`).
 - **`internal/store/`**: `Store` interface with `MongoStore` (`go.mongodb.org/mongo-driver/v2`) and `MemoryStore` implementations. Every match mutation upserts idempotently by `(userId, clientMatchId)` and persists the recalculated `PlayerStats` on the `users` document.
-- **`internal/httpapi/`**: Go `net/http` `ServeMux` REST handlers, CORS middleware, and Bearer token authentication middleware.
+- **`internal/httpapi/`**: Go `net/http` `ServeMux` REST handlers, IP/account auth rate limiting, strict JSON decoding (`http.MaxBytesReader` + trailing-token rejection), security headers middleware, panic recovery, `log/slog` error logging, CORS middleware, and Bearer token authentication middleware.
 
 ## Frontend Structure (`frontend/src/`)
 - **`App.tsx`**: Defines client-side routes via `react-router-dom` wrapped in `AppLayout`:

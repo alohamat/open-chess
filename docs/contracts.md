@@ -7,8 +7,15 @@
 
 ### Authentication & Session
 - **Auth Mechanism**: `username` (`3..24` chars `[a-zA-Z0-9_-]`, case-insensitive uniqueness) + `password` (`6..72` chars, hashed with `bcrypt`).
-- **Token**: Stateless `HS256` JWT sent via `Authorization: Bearer <token>` (30-day TTL, claims `sub = userId`, `username`).
+- **Fail-Closed Secret Policy**: Outside local dev environments (`APP_ENV` not in `development`/`dev`/`local`/`test`), the backend refuses to start if `JWT_SECRET` is unset, matches the default dev/example placeholder, or is shorter than 32 characters.
+- **Token**: Stateless `HS256` JWT sent via `Authorization: Bearer <token>` (configurable via `JWT_TTL`, default 30 days, claims `sub = userId`, `username`).
+- **Timing Attack & Brute-Force Protection**:
+  - `POST /api/auth/login` executes a dummy `bcrypt` comparison at `bcrypt.DefaultCost` when the username does not exist so unknown-account latency matches invalid-password latency.
+  - Sliding-window rate limiting enforces per-IP limits on `POST /api/auth/register` (10 req/min) and `POST /api/auth/login` (20 req/min), plus per-account limits on `POST /api/auth/login` (10 req/min, case-insensitive username). Exceeded requests return `429 Too Many Requests` with `Retry-After`. `X-Forwarded-For`/`X-Real-IP` are only honored when `TRUST_PROXY=true`.
 - **Client Session Key (`localStorage`)**: `open-chess:auth-session` storing `{ token, user }`.
+- **Session Storage Security Evaluation (`localStorage` vs `HttpOnly` Cookies)**:
+  - *Current state*: Stateless Bearer JWT in `localStorage` avoids CSRF exposure and works with zero-config cross-origin/offline dev setups, but remains readable by JavaScript if an XSS vulnerability is ever introduced, and tokens cannot be revoked server-side before `JWT_TTL`.
+  - *Recommended production evolution (follow-up)*: Migrate to short-lived access tokens (`15m`) + rotating `HttpOnly; Secure; SameSite=Lax` refresh cookies backed by a MongoDB `refresh_tokens` collection (hashed token IDs with `revokedAt` and TTL index), paired with `POST /api/auth/refresh`, `POST /api/auth/logout` revocation, `Access-Control-Allow-Credentials: true` (rejecting wildcard `*` origins), and CSRF double-submit or `Origin` verification on state-changing endpoints. In the interim, operators can tighten `JWT_TTL` immediately via environment configuration.
 
 ### MongoDB Collections (`open_chess`)
 - **`users`**:
@@ -37,14 +44,16 @@
   - `createdAt`, `updatedAt`: `Date`
 
 ### REST Endpoints (`backend/internal/httpapi/server.go`)
+All responses include security headers (`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`). Panics are recovered with `500` JSON responses and logged with `log/slog`, along with all internal/database `500` errors. Request JSON decoding binds `http.MaxBytesReader(w, r.Body, 2 MiB)` (`413` on oversized bodies) and rejects trailing JSON tokens (`400`).
+
 All error responses return `{ "error": "<mensagem em PT-BR>" }`.
 - `GET /api/health` -> `200 OK`: `{ "status": "ok" }`
-- `POST /api/auth/register` -> body `{ username, password }` -> `201 Created`: `{ token, user }` (`400` validation error, `409` duplicate username)
-- `POST /api/auth/login` -> body `{ username, password }` -> `200 OK`: `{ token, user }` (`401` invalid credentials)
+- `POST /api/auth/register` -> body `{ username, password }` -> `201 Created`: `{ token, user }` (`400` validation error, `409` duplicate username, `429` rate limited)
+- `POST /api/auth/login` -> body `{ username, password }` -> `200 OK`: `{ token, user }` (`401` invalid credentials with constant-time dummy bcrypt for unknown users, `429` rate limited)
 - `GET /api/me` (Bearer) -> `200 OK`: `{ user }`
 - `GET /api/matches` (Bearer) -> `200 OK`: `{ matches, stats }` (up to 100 latest matches)
-- `POST /api/matches` (Bearer) -> body `SavedMatch` -> `201 Created`: `{ match, stats }` (idempotent upsert by `id`)
-- `POST /api/matches/sync` (Bearer) -> body `{ matches: SavedMatch[] }` -> `200 OK`: `{ matches, stats }` (idempotent batch upsert; preserves existing non-null accuracy in MongoDB if incoming entry has `accuracy: null`)
+- `POST /api/matches` (Bearer) -> body `SavedMatch` -> `201 Created`: `{ match, stats }` (idempotent upsert by `id`; field length limits: `PGN <= 65536`, `OpponentLabel <= 120`, `WhiteName`/`BlackName <= 80`, `ResultReason <= 120`, `TimeControl <= 64`)
+- `POST /api/matches/sync` (Bearer) -> body `{ matches: SavedMatch[] }` -> `200 OK`: `{ matches, stats }` (max `100` matches per batch; idempotent batch upsert; preserves existing non-null accuracy in MongoDB if incoming entry has `accuracy: null`)
 - `PATCH /api/matches/{id}/accuracy` (Bearer) -> body `{ white, black }` -> `200 OK`: `{ match, stats }` (`404` if unknown)
 - `DELETE /api/matches/{id}` (Bearer) -> `200 OK`: `{ stats }` (`404` if unknown)
 - `DELETE /api/matches` (Bearer) -> `200 OK`: `{ stats }`

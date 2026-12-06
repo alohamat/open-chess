@@ -8,7 +8,7 @@ Serviço HTTP/REST em Go responsável por autenticação (`username` + senha com
 
 ## Subindo com Docker Compose (raiz do repositório)
 
-Para iniciar o **MongoDB** e o **serviço Go** juntos:
+Para iniciar o **MongoDB** (exposto apenas em `127.0.0.1:27017`) e o **serviço Go** (executando como usuário não-root `appuser`) juntos:
 
 ```bash
 docker compose up -d --build
@@ -32,16 +32,37 @@ A API ficará disponível em `http://localhost:8080` (`GET /api/health`).
 
 | Variável | Padrão | Descrição |
 | --- | --- | --- |
+| `APP_ENV` | `development` | Ambiente de execução (`development`/`dev`/`local`/`test` ou `production`). Fora de desenvolvimento, o backend opera em modo fail-closed para `JWT_SECRET`. |
 | `PORT` | `8080` | Porta HTTP do servidor |
 | `STORAGE_DRIVER` | `mongo` | Driver de persistência (`mongo` padrão ou `memory` para testes rápidos sem Docker) |
 | `MONGO_URI` | `mongodb://localhost:27017` | URI de conexão do MongoDB |
 | `MONGO_DB` | `open_chess` | Nome do banco de dados |
-| `JWT_SECRET` | segredo local de dev | Segredo HMAC-SHA256 para assinar tokens JWT |
+| `JWT_SECRET` | segredo local de dev | Segredo HMAC-SHA256 para assinar tokens JWT. Obrigatório e com no mínimo 32 caracteres fora de desenvolvimento. |
+| `JWT_TTL` | `720h` (30 dias) | Duração de validade dos tokens JWT em formato Go (`time.ParseDuration`, ex: `24h`, `15m`). |
 | `CORS_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | Origens permitidas no CORS (separadas por vírgula) |
+| `TRUST_PROXY` | `false` | Quando `true`, extrai o IP do cliente de `X-Forwarded-For`/`X-Real-IP` para rate limiting (habilite apenas atrás de proxy reverso confiável). |
+
+## Hardening e Deploy Não-Local (Produção)
+
+1. **Segredo JWT obrigatório (`APP_ENV=production`)**:
+   - Defina `APP_ENV=production` e um `JWT_SECRET` aleatório forte (mínimo 32 caracteres, ex.: `openssl rand -base64 32`).
+   - O servidor recusa inicializar se `JWT_SECRET` estiver ausente, usar o segredo padrão de desenvolvimento/exemplo ou for curto demais.
+2. **Autenticação no MongoDB**:
+   - No `docker-compose.yml`, o MongoDB fica restrito a `127.0.0.1:27017:27017` por padrão.
+   - Em ambientes não locais, habilite autenticação definindo `MONGO_INITDB_ROOT_USERNAME` e `MONGO_INITDB_ROOT_PASSWORD` antes da inicialização do volume e configure `MONGO_URI`:
+     ```bash
+     MONGO_INITDB_ROOT_USERNAME=openchess_admin
+     MONGO_INITDB_ROOT_PASSWORD=<senha-forte>
+     MONGO_URI=mongodb://openchess_admin:<senha-forte>@mongodb:27017/open_chess?authSource=admin
+     ```
+   - Logs do servidor redigem automaticamente credenciais embutidas na `MONGO_URI`.
+3. **Container não-root e Proxy Reverso**:
+   - `backend/Dockerfile` executa o binário como usuário dedicado não-root (`appuser`, UID `10001`).
+   - Ative `TRUST_PROXY=true` apenas quando o backend estiver atrás de um reverse proxy confiável (Nginx, Caddy, Cloudflare, ALB) que sobrescreve `X-Forwarded-For`.
 
 ## Testes
 
-Executar todos os testes unitários e de API HTTP:
+Executar todos os testes unitários, de segurança e de API HTTP:
 
 ```bash
 cd backend
