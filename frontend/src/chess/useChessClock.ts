@@ -19,6 +19,7 @@ export interface ChessClockController {
   clockControl: { enabled: boolean; activeColor: Color | null };
   initClock: (tc: TimeControl, activeColor: Color | null) => void;
   stopClock: () => void;
+  syncActiveColor: (activeColor: Color | null) => void;
   applyClockMove: (moverColor: Color, gameOverAfterMove: boolean) => void;
   setRemoteClock: (whiteMs: number, blackMs: number, activeColor: Color | null) => void;
   reconcileRemoteMoveClock: (
@@ -95,6 +96,17 @@ export function useChessClock({
     clockRef.current.activeColor = null;
     syncClockState();
   }, [syncClockState]);
+
+  const syncActiveColor = useCallback(
+    (activeColor: Color | null) => {
+      const c = clockRef.current;
+      if (!c.enabled) return;
+      c.activeColor = activeColor;
+      c.lastTickAt = Date.now();
+      syncClockState();
+    },
+    [syncClockState],
+  );
 
   const initClock = useCallback(
     (tc: TimeControl, activeColor: Color | null) => {
@@ -228,7 +240,6 @@ export function useChessClock({
       blackMs: clockRef.current.blackMs,
       incrementMs: clockRef.current.incrementMs,
       activeColor: clockRef.current.activeColor,
-      savedAt: Date.now(),
     }),
     [],
   );
@@ -272,6 +283,7 @@ export function useChessClock({
     clockControl,
     initClock,
     stopClock,
+    syncActiveColor,
     applyClockMove,
     setRemoteClock,
     reconcileRemoteMoveClock,

@@ -1,6 +1,6 @@
 import type { Color, PieceSymbol } from "chess.js";
 import { DEFAULT_PIECE_SET, isExternalPieceSet, type PieceSetId } from "../chess/pieceSets";
-import { useOptionalTheme } from "../theme/ThemeProvider";
+import { useOptionalTheme } from "../theme/themeContext";
 
 interface PieceIconProps {
   type: PieceSymbol;

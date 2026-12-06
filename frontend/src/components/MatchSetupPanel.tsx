@@ -16,7 +16,7 @@ import {
   TIME_CONTROL_PRESETS,
   type TimeControlCategory,
 } from "../chess/timeControl";
-import type { MatchConfig, MatchMode, RoomState, SideChoice } from "../chess/useChessGame";
+import type { MatchConfig, MatchMode, RoomState, SideChoice } from "../chess/types";
 
 interface MatchSetupPanelProps {
   open: boolean;

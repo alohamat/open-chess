@@ -138,6 +138,7 @@ export function useChessGame(options?: UseChessGameOptions) {
     clockControl,
     initClock,
     stopClock,
+    syncActiveColor,
     applyClockMove,
     setRemoteClock,
     reconcileRemoteMoveClock,
@@ -240,6 +241,7 @@ export function useChessGame(options?: UseChessGameOptions) {
     closeRoomTransport,
     createPrivateRoom,
     joinPrivateRoom,
+    reconnectPrivateRoom,
     leavePrivateRoom,
     sendMove,
     sendResign,
@@ -252,6 +254,7 @@ export function useChessGame(options?: UseChessGameOptions) {
     game,
     clock: {
       stopClock,
+      syncActiveColor,
       setRemoteClock,
       reconcileRemoteMoveClock,
       validateAndApplyRemoteTimeout,
@@ -271,6 +274,10 @@ export function useChessGame(options?: UseChessGameOptions) {
     onRemoteMoveApplied: (applied) => {
       setPending(null);
       emitMoveSound(applied);
+      sync();
+    },
+    onRemoteStateSynced: () => {
+      setPending(null);
       sync();
     },
     onRemoteResign: (winner) => {
@@ -531,15 +538,17 @@ export function useChessGame(options?: UseChessGameOptions) {
       for (let i = 0; i < pliesToUndo; i++) {
         game.undo();
       }
+      syncActiveColor(game.turn());
       setPending(null);
       sync();
       return;
     }
 
     game.undo();
+    syncActiveColor(game.turn());
     setPending(null);
     sync();
-  }, [cancelBotTurn, game, sync]);
+  }, [cancelBotTurn, game, sync, syncActiveColor]);
 
   const resign = useCallback(() => {
     const s = stateRef.current;
@@ -665,6 +674,7 @@ export function useChessGame(options?: UseChessGameOptions) {
     retryBotMove,
     createPrivateRoom,
     joinPrivateRoom,
+    reconnectPrivateRoom,
     leavePrivateRoom,
     offerDraw,
     respondDraw,

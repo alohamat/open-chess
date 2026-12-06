@@ -1,5 +1,5 @@
 import type { Square } from "chess.js";
-import type { PromotionPiece } from "../useChessGame";
+import type { PromotionPiece } from "../types";
 
 export const MIN_BOT_ELO = 400;
 export const STOCKFISH_NATIVE_MIN_ELO = 1320;

@@ -35,7 +35,6 @@ describe("matchPersistence", () => {
         blackMs: 115_000,
         incrementMs: 2_000,
         activeColor: "w",
-        savedAt: 1_700_000_000_000,
       },
     });
 
@@ -45,13 +44,53 @@ describe("matchPersistence", () => {
     expect(restored?.game.history()).toEqual(["e4", "e5"]);
     expect(restored?.playerColor).toBe("b");
     expect(restored?.flipped).toBe(true);
-    expect(restored?.clock).toMatchObject({
+    expect(restored?.clock).toEqual({
       enabled: true,
       whiteMs: 120_000,
       blackMs: 115_000,
       incrementMs: 2_000,
       activeColor: "w",
     });
+  });
+
+  it("ignores legacy savedAt fields on reload and preserves exact remaining times", () => {
+    const game = new Chess();
+    game.move("e4");
+
+    localStorage.setItem(
+      CURRENT_MATCH_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        matchId: "legacy-clock",
+        pgn: game.pgn(),
+        config: { ...DEFAULT_CONFIG, mode: "local" },
+        setupOpen: false,
+        matchStarted: true,
+        playerColor: "w",
+        flipped: false,
+        resignedWinner: null,
+        timeoutWinner: null,
+        agreedDraw: false,
+        clock: {
+          enabled: true,
+          whiteMs: 175_000,
+          blackMs: 180_000,
+          incrementMs: 0,
+          activeColor: "w",
+          savedAt: Date.now() - 60_000,
+        },
+      }),
+    );
+
+    const restored = loadPersistedMatch();
+    expect(restored?.clock).toEqual({
+      enabled: true,
+      whiteMs: 175_000,
+      blackMs: 180_000,
+      incrementMs: 0,
+      activeColor: "b",
+    });
+    expect("savedAt" in (restored?.clock ?? {})).toBe(false);
   });
 
   it("clears persisted match when saving online mode", () => {
@@ -72,7 +111,6 @@ describe("matchPersistence", () => {
         blackMs: 0,
         incrementMs: 0,
         activeColor: null,
-        savedAt: 0,
       },
     });
     expect(localStorage.getItem(CURRENT_MATCH_STORAGE_KEY)).not.toBeNull();
@@ -94,7 +132,6 @@ describe("matchPersistence", () => {
         blackMs: 0,
         incrementMs: 0,
         activeColor: null,
-        savedAt: 0,
       },
     });
     expect(localStorage.getItem(CURRENT_MATCH_STORAGE_KEY)).toBeNull();

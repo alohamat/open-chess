@@ -27,6 +27,8 @@ export interface RoomMeta {
   drawOfferSent: boolean;
   rematchRequested: boolean;
   rematchSent: boolean;
+  needsResync: boolean;
+  peerLeft: boolean;
 }
 
 export interface UsePrivateRoomOptions {
@@ -34,6 +36,7 @@ export interface UsePrivateRoomOptions {
   clock: Pick<
     ChessClockController,
     | "stopClock"
+    | "syncActiveColor"
     | "setRemoteClock"
     | "reconcileRemoteMoveClock"
     | "validateAndApplyRemoteTimeout"
@@ -51,6 +54,7 @@ export interface UsePrivateRoomOptions {
   onBeforeAttach: () => void;
   onBeginOnlineMatch: (playerColor: Color, tc: TimeControl, initialFen?: string) => void;
   onRemoteMoveApplied: (applied: Move) => void;
+  onRemoteStateSynced: () => void;
   onRemoteResign: (winner: Color) => void;
   onRemoteTimeout: (winner: Color) => void;
   onAgreedDraw: () => void;
@@ -63,6 +67,7 @@ export interface PrivateRoomController {
   closeRoomTransport: () => void;
   createPrivateRoom: (override?: Partial<MatchConfig>) => string;
   joinPrivateRoom: (rawInput: string) => boolean;
+  reconnectPrivateRoom: () => void;
   leavePrivateRoom: () => void;
   sendMove: (applied: Move) => void;
   sendResign: (resigningColor: Color) => void;
@@ -87,6 +92,7 @@ export function usePrivateRoom({
   onBeforeAttach,
   onBeginOnlineMatch,
   onRemoteMoveApplied,
+  onRemoteStateSynced,
   onRemoteResign,
   onRemoteTimeout,
   onAgreedDraw,
@@ -102,6 +108,8 @@ export function usePrivateRoom({
     drawOfferSent: false,
     rematchRequested: false,
     rematchSent: false,
+    needsResync: false,
+    peerLeft: false,
   });
 
   const transportRef = useRef<RoomTransport | null>(null);
@@ -116,6 +124,7 @@ export function usePrivateRoom({
     onBeforeAttach,
     onBeginOnlineMatch,
     onRemoteMoveApplied,
+    onRemoteStateSynced,
     onRemoteResign,
     onRemoteTimeout,
     onAgreedDraw,
@@ -131,6 +140,7 @@ export function usePrivateRoom({
       onBeforeAttach,
       onBeginOnlineMatch,
       onRemoteMoveApplied,
+      onRemoteStateSynced,
       onRemoteResign,
       onRemoteTimeout,
       onAgreedDraw,
@@ -174,6 +184,8 @@ export function usePrivateRoom({
       drawOfferSent: false,
       rematchRequested: false,
       rematchSent: false,
+      needsResync: false,
+      peerLeft: false,
     };
     setRoomState(INITIAL_ROOM_STATE);
   }, []);
@@ -199,18 +211,37 @@ export function usePrivateRoom({
 
       switch (msg.type) {
         case "hello": {
-          if (meta.roomRole !== "host" || msg.role !== "guest" || ctx.matchStarted) return;
-          const pickRandom = deps.randomColor ?? defaultRandomColor;
-          const hostColor: Color =
-            ctx.config.sideChoice === "random" ? pickRandom() : ctx.config.sideChoice;
-          const tc = ctx.config.timeControl;
-          deps.onBeginOnlineMatch(hostColor, tc);
+          if (meta.roomRole !== "host" || msg.role !== "guest") return;
+          if (!ctx.matchStarted) {
+            const pickRandom = deps.randomColor ?? defaultRandomColor;
+            const hostColor: Color =
+              ctx.config.sideChoice === "random" ? pickRandom() : ctx.config.sideChoice;
+            const tc = ctx.config.timeControl;
+            deps.onBeginOnlineMatch(hostColor, tc);
+            const times = deps.clock.getClockTimes();
+            transportRef.current?.send({
+              type: "match-init",
+              hostColor,
+              timeControl: tc,
+              fen: game.fen(),
+              whiteMs: times.whiteMs,
+              blackMs: times.blackMs,
+              turn: game.turn(),
+            });
+            break;
+          }
+          // Mid-match reconnect resync: only allowed after an observed disconnect.
+          if (!meta.needsResync || ctx.isMatchOver) return;
+          meta.needsResync = false;
+          meta.peerLeft = false;
+          deps.clock.syncActiveColor(game.turn());
           const times = deps.clock.getClockTimes();
           transportRef.current?.send({
-            type: "match-init",
-            hostColor,
-            timeControl: tc,
+            type: "state-sync",
+            hostColor: ctx.playerColor,
+            timeControl: ctx.config.timeControl,
             fen: game.fen(),
+            pgn: game.pgn(),
             whiteMs: times.whiteMs,
             blackMs: times.blackMs,
             turn: game.turn(),
@@ -237,6 +268,69 @@ export function usePrivateRoom({
           });
           deps.onBeginOnlineMatch(guestColor, msg.timeControl, msg.fen);
           deps.clock.setRemoteClock(msg.whiteMs, msg.blackMs, msg.turn);
+          break;
+        }
+        case "state-sync": {
+          if (
+            meta.roomRole !== "guest" ||
+            meta.roomStatus !== "connected" ||
+            !ctx.matchStarted ||
+            ctx.isMatchOver ||
+            !meta.needsResync
+          ) {
+            return;
+          }
+          const expectedHostColor: Color = ctx.playerColor === "w" ? "b" : "w";
+          if (
+            msg.hostColor !== expectedHostColor ||
+            msg.timeControl.id !== ctx.config.timeControl.id
+          ) {
+            return;
+          }
+          let probeFen: string;
+          let probeTurn: Color;
+          try {
+            const probe = new Chess();
+            probe.load(msg.fen);
+            probeFen = probe.fen();
+            probeTurn = probe.turn();
+          } catch {
+            return;
+          }
+          if (probeTurn !== msg.turn) return;
+
+          let loadedFromPgn = false;
+          if (msg.pgn && msg.pgn.trim().length > 0) {
+            try {
+              const pgnProbe = new Chess();
+              pgnProbe.loadPgn(msg.pgn);
+              if (pgnProbe.fen() === probeFen) {
+                game.loadPgn(msg.pgn);
+                loadedFromPgn = true;
+              }
+            } catch {
+              // Fall back to FEN restore below.
+            }
+          }
+          if (!loadedFromPgn) {
+            game.load(msg.fen);
+          }
+
+          meta.needsResync = false;
+          meta.peerLeft = false;
+          meta.drawOfferFrom = null;
+          meta.drawOfferSent = false;
+          setRoomState((prev) => ({
+            ...prev,
+            drawOfferFrom: null,
+            drawOfferSent: false,
+          }));
+          deps.clock.setRemoteClock(
+            msg.whiteMs,
+            msg.blackMs,
+            game.isGameOver() ? null : msg.turn,
+          );
+          deps.onRemoteStateSynced();
           break;
         }
         case "move": {
@@ -351,6 +445,8 @@ export function usePrivateRoom({
           if (meta.roomStatus === "connected") {
             deps.clock.stopClock();
             meta.roomStatus = "disconnected";
+            meta.peerLeft = true;
+            meta.needsResync = false;
             setRoomState((prev) => ({
               ...prev,
               status: "disconnected",
@@ -379,6 +475,8 @@ export function usePrivateRoom({
         drawOfferSent: false,
         rematchRequested: false,
         rematchSent: false,
+        needsResync: false,
+        peerLeft: false,
       };
 
       setRoomState({
@@ -397,6 +495,10 @@ export function usePrivateRoom({
         roomMetaRef.current.roomStatus = next.status;
         if (next.status === "disconnected" || next.status === "error") {
           depsRef.current.clock.stopClock();
+          const ctx = depsRef.current.getMatchContext();
+          if (ctx.matchStarted && !ctx.isMatchOver && !roomMetaRef.current.peerLeft) {
+            roomMetaRef.current.needsResync = true;
+          }
         }
         setRoomState((prev) => ({
           ...prev,
@@ -451,6 +553,18 @@ export function usePrivateRoom({
     },
     [attachRoomTransport],
   );
+
+  const reconnectPrivateRoom = useCallback(() => {
+    const meta = roomMetaRef.current;
+    if (!meta.roomRole || !meta.roomCode || !transportRef.current) return;
+    if (meta.roomStatus === "connected") return;
+    const ctx = depsRef.current.getMatchContext();
+    if (ctx.matchStarted && !ctx.isMatchOver) {
+      meta.needsResync = true;
+      meta.peerLeft = false;
+    }
+    transportRef.current.reconnect?.();
+  }, []);
 
   const leavePrivateRoom = useCallback(() => {
     closeRoomTransport();
@@ -560,6 +674,7 @@ export function usePrivateRoom({
     closeRoomTransport,
     createPrivateRoom,
     joinPrivateRoom,
+    reconnectPrivateRoom,
     leavePrivateRoom,
     sendMove,
     sendResign,

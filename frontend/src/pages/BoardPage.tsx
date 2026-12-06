@@ -2,17 +2,13 @@ import type { Color } from "chess.js";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useInRouterContext } from "react-router-dom";
 import { useSound } from "../audio/soundContext";
-import { readAutoFlip2P } from "../chess/boardSettings";
+import { useAutoFlip2P } from "../chess/boardSettings";
 import { useBoardClock, useBoardContext, type BoardContextValue } from "../chess/boardContext";
 import { BoardProvider } from "../chess/BoardProvider";
 import { buildMatchPgn } from "../chess/pgn";
 import { COLOR_NAME } from "../chess/pieces";
 import { useReviewBoardController } from "../chess/review/useReviewBoardController";
-import {
-  type BotStatus,
-  type GameStatus,
-  type UseChessGameOptions,
-} from "../chess/useChessGame";
+import type { BotStatus, GameStatus, UseChessGameOptions } from "../chess/types";
 import Board from "../components/Board";
 import ChessClock from "../components/ChessClock";
 import ClassificationBadge from "../components/ClassificationBadge";
@@ -97,7 +93,7 @@ function BoardPageContent({ boardCtx }: { boardCtx: BoardContextValue }) {
   const { chess, review, coachActive, initialRoomCode } = boardCtx;
   const { status, history, fens, botStatus, botError } = chess;
 
-  const autoFlip2P = readAutoFlip2P();
+  const [autoFlip2P] = useAutoFlip2P();
   const effectiveFlipped =
     chess.config.mode === "local" && autoFlip2P && !review.reviewOpen && !chess.setupOpen
       ? chess.turn === "b"
@@ -373,9 +369,18 @@ function BoardPageContent({ boardCtx }: { boardCtx: BoardContextValue }) {
                     chess.roomState.status === "error") && (
                     <div
                       role="alert"
-                      className="rounded-sm border-2 border-line bg-surface p-3 text-sm font-semibold"
+                      className="grid gap-2 rounded-sm border-2 border-line bg-surface p-3 text-sm font-semibold"
                     >
-                      {chess.roomState.error ?? "Conexão com a sala encerrada."}
+                      <p>{chess.roomState.error ?? "Conexão com a sala encerrada."}</p>
+                      {chess.roomState.code && status.kind === "playing" && (
+                        <button
+                          type="button"
+                          onClick={chess.reconnectPrivateRoom}
+                          className="min-h-11 rounded-sm border-2 border-line bg-accent px-3 text-sm font-semibold text-accent-ink hover:opacity-95 active:translate-y-px"
+                        >
+                          Reconectar
+                        </button>
+                      )}
                     </div>
                   )}
 

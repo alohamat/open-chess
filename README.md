@@ -64,9 +64,12 @@ npm run dev
 | `MONGO_URI` | `mongodb://localhost:27017` | URI de conexão com o MongoDB (credenciais são redigidas nos logs). |
 | `MONGO_DB` | `open_chess` | Nome do banco de dados MongoDB. |
 | `JWT_SECRET` | segredo local de dev | Segredo HMAC-SHA256. **Obrigatório e com >= 32 caracteres em produção.** |
-| `JWT_TTL` | `720h` | Validade do token JWT em duração Go (ex.: `24h`, `168h`, `720h`). |
-| `CORS_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | Origens permitidas no CORS (separadas por vírgula). |
+| `JWT_TTL` | `15m` | Validade do access token JWT de curta duração (ex.: `15m`, `30m`). |
+| `REFRESH_TTL` | `720h` | Validade do refresh token rotativo em cookie `HttpOnly` (`30d` por padrão). |
+| `CORS_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | Origens permitidas no CORS (separadas por vírgula; `*` é rejeitado). |
 | `TRUST_PROXY` | `false` | Honra `X-Forwarded-For`/`X-Real-IP` no rate limiting. Habilite apenas atrás de reverse proxy confiável que sobrescreva esses headers (padrão `true` em `docker-compose.prod.yml`). |
+| `TRUSTED_PROXY_HOPS` | `1` | Número de hops confiáveis considerados ao extrair o IP real do cliente via `X-Forwarded-For`. |
+| `COOKIE_SECURE` | `false` em dev / `true` em prod | Define o atributo `Secure` no cookie de refresh. |
 
 ### Frontend (`frontend/.env.example`)
 | Variável | Padrão | Descrição |
@@ -74,6 +77,7 @@ npm run dev
 | `VITE_API_BASE_URL` | vazio | URL base opcional da API (vazio usa o proxy same-origin `/api`). |
 | `VITE_DEV_API_PROXY` | `http://localhost:8080` | Destino do proxy `/api` no `vite dev`. |
 | `VITE_PEER_HOST` / `PORT` / `PATH` / `SECURE` | vazio | Configuração opcional de servidor PeerJS próprio para salas P2P (vazio usa `0.peerjs.com`). |
+| `VITE_ICE_SERVERS` | vazio | Servidores STUN/TURN WebRTC opcionais em JSON (`RTCIceServer[]`) ou URLs separadas por vírgula para travessia de NAT simétrico. |
 
 ## Testes e Qualidade
 

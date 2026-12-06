@@ -1,5 +1,5 @@
 import { Chess, type Color, type Move, type Square } from "chess.js";
-import type { PromotionPiece } from "../useChessGame";
+import type { PromotionPiece } from "../types";
 import type {
   PuzzleDifficulty,
   PuzzleItem,

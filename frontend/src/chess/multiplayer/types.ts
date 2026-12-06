@@ -1,6 +1,6 @@
 import type { Color, Square } from "chess.js";
 import type { TimeControl } from "../timeControl";
-import type { PromotionPiece } from "../useChessGame";
+import type { PromotionPiece } from "../types";
 
 export type RoomRole = "host" | "guest";
 
@@ -20,6 +20,16 @@ export type RoomMessage =
       hostColor: Color;
       timeControl: TimeControl;
       fen: string;
+      whiteMs: number;
+      blackMs: number;
+      turn: Color;
+    }
+  | {
+      type: "state-sync";
+      hostColor: Color;
+      timeControl: TimeControl;
+      fen: string;
+      pgn?: string;
       whiteMs: number;
       blackMs: number;
       turn: Color;
@@ -51,6 +61,7 @@ export interface RoomTransport {
   send(message: RoomMessage): void;
   onMessage(handler: (message: RoomMessage) => void): () => void;
   onStateChange(handler: (state: RoomTransportState) => void): () => void;
+  reconnect?(): void;
   close(): void;
 }
 

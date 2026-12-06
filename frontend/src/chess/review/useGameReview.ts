@@ -1,6 +1,6 @@
 import { Chess, type Color, type Move, type Square } from "chess.js";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { PromotionPiece } from "../useChessGame";
+import type { PromotionPiece } from "../types";
 import { DEFAULT_ANALYSIS_MOVETIME_MS, createAnalysisEngine } from "./analysisEngine";
 import { classifyGameMove, summarizeReview } from "./classification";
 import type {

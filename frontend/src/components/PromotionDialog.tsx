@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import type { Color } from "chess.js";
-import type { PromotionPiece } from "../chess/useChessGame";
+import type { PromotionPiece } from "../chess/types";
 import { PIECE_NAME } from "../chess/pieces";
 import PieceIcon from "./PieceIcon";
 

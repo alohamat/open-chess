@@ -1,20 +1,12 @@
-import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import {
   DEFAULT_PIECE_SET,
   PIECE_SET_STORAGE_KEY,
   isPieceSetId,
   type PieceSetId,
 } from "../chess/pieceSets";
+import { ThemeContext } from "./themeContext";
 import { DEFAULT_THEME, THEME_STORAGE_KEY, getThemeInfo, isThemeId, type ThemeId } from "./themes";
-
-interface ThemeContextValue {
-  theme: ThemeId;
-  setTheme: (id: ThemeId) => void;
-  pieceSet: PieceSetId;
-  setPieceSet: (id: PieceSetId) => void;
-}
-
-const ThemeContext = createContext<ThemeContextValue | null>(null);
 
 function readStoredTheme(): ThemeId {
   try {
@@ -72,14 +64,4 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       {children}
     </ThemeContext.Provider>
   );
-}
-
-export function useTheme(): ThemeContextValue {
-  const ctx = useContext(ThemeContext);
-  if (!ctx) throw new Error("useTheme must be used inside ThemeProvider");
-  return ctx;
-}
-
-export function useOptionalTheme(): ThemeContextValue | null {
-  return useContext(ThemeContext);
 }

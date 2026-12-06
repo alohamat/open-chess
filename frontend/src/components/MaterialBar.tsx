@@ -1,6 +1,6 @@
 import type { PieceSymbol } from "chess.js";
 import { COLOR_NAME } from "../chess/pieces";
-import type { BoardCell } from "../chess/useChessGame";
+import type { BoardCell } from "../chess/types";
 import PieceIcon from "./PieceIcon";
 
 const STARTING_COUNTS: Record<Exclude<PieceSymbol, "k">, number> = {

@@ -1,6 +1,6 @@
 import { Chess, type Color, type Move } from "chess.js";
 import { formatTimeControlPgnHeader, type TimeControl } from "./timeControl";
-import type { GameStatus, MatchConfig } from "./useChessGame";
+import type { GameStatus, MatchConfig } from "./types";
 
 export interface ParsedPgnGame {
   history: Move[];

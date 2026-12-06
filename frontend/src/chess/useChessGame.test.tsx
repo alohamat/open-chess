@@ -1,6 +1,7 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BotEngine, ChooseMoveRequest, UciMove } from "./bot/types";
+import { findTimeControlById } from "./timeControl";
 import { CURRENT_MATCH_STORAGE_KEY, useChessGame } from "./useChessGame";
 
 interface PendingCall {
@@ -329,5 +330,89 @@ describe("useChessGame bot lifecycle (#10)", () => {
       setItemSpy.mockRestore();
       window.localStorage.removeItem(CURRENT_MATCH_STORAGE_KEY);
     }
+  });
+
+  it("synchronizes active clock side with game.turn() on undo in timed local matches (#39)", () => {
+    vi.useFakeTimers();
+    const tc = findTimeControlById("3+2");
+    const { result } = renderHook(() => useChessGame({ clockTickMs: 100 }));
+
+    act(() => {
+      result.current.startMatch({ mode: "local", timeControl: tc });
+    });
+    expect(result.current.clockState.activeColor).toBe("w");
+
+    act(() => {
+      expect(result.current.tryMove("e2", "e4")).toBe(true);
+    });
+    expect(result.current.turn).toBe("b");
+    expect(result.current.clockState.activeColor).toBe("b");
+
+    act(() => {
+      vi.advanceTimersByTime(1_000);
+    });
+    const blackAfterTick = result.current.clockState.blackMs;
+    const whiteBeforeUndo = result.current.clockState.whiteMs;
+    expect(blackAfterTick).toBeLessThan(180_000);
+
+    // Undo White's move -> turn returns to White and White's clock must tick, not Black's
+    act(() => {
+      result.current.undo();
+    });
+    expect(result.current.turn).toBe("w");
+    expect(result.current.clockState.activeColor).toBe("w");
+
+    act(() => {
+      vi.advanceTimersByTime(1_000);
+    });
+    expect(result.current.clockState.whiteMs).toBeLessThan(whiteBeforeUndo);
+    expect(result.current.clockState.blackMs).toBe(blackAfterTick);
+  });
+
+  it("synchronizes active clock side with game.turn() on undo in timed bot matches (#39)", async () => {
+    vi.useFakeTimers();
+    const engine = new ControllableBotEngine();
+    const tc = findTimeControlById("5+0");
+    const { result } = renderHook(() =>
+      useChessGame({
+        engineFactory: () => engine,
+        minBotMoveMs: 0,
+        clockTickMs: 100,
+      }),
+    );
+
+    act(() => {
+      result.current.startMatch({ mode: "bot", sideChoice: "w", timeControl: tc });
+    });
+    expect(result.current.clockState.activeColor).toBe("w");
+
+    // Human plays e4 -> Bot (Black) starts thinking and Black's clock becomes active
+    act(() => {
+      expect(result.current.tryMove("e2", "e4")).toBe(true);
+    });
+    expect(result.current.turn).toBe("b");
+    expect(result.current.clockState.activeColor).toBe("b");
+    expect(engine.calls).toHaveLength(1);
+
+    act(() => {
+      vi.advanceTimersByTime(1_000);
+    });
+    const blackBeforeUndo = result.current.clockState.blackMs;
+    const whiteBeforeUndo = result.current.clockState.whiteMs;
+    expect(blackBeforeUndo).toBeLessThan(300_000);
+
+    // Undo while Bot is thinking -> cancels Bot turn and switches active clock back to White
+    await act(async () => {
+      result.current.undo();
+      await Promise.resolve();
+    });
+    expect(result.current.turn).toBe("w");
+    expect(result.current.clockState.activeColor).toBe("w");
+
+    act(() => {
+      vi.advanceTimersByTime(1_000);
+    });
+    expect(result.current.clockState.whiteMs).toBeLessThan(whiteBeforeUndo);
+    expect(result.current.clockState.blackMs).toBe(blackBeforeUndo);
   });
 });
