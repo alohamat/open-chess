@@ -25,16 +25,23 @@ This document describes the verified architecture of **open-chess**.
   - `/settings` -> `SettingsPage.tsx` (board, piece sets, sound, coach, and theme settings)
   - `/profile` -> `ProfilePage.tsx` (account login/registration, synced player performance statistics, offline fallback status, and Match History with PGN download and Game Review)
 - **`chess/`**: Core chess domain logic and state hooks:
-  - `useChessGame.ts` & `clockStore.ts` - Match state, move execution, clocks (with 100 ms ticks isolated in `ClockStore` / `BoardClockContext` via `useSyncExternalStore` so `Board` does not re-render at 10 Hz), online room orchestration, PGN/snapshot helpers (`pgn.ts`, `boardSnapshot.ts`).
+  - `types.ts` - Shared match configuration, game status, bot status, and room state types.
+  - `useChessGame.ts` - Core match orchestrator composing `useChessClock.ts`, `matchPersistence.ts`, `useBotPlayer.ts`, and `usePrivateRoom.ts`, alongside PGN/snapshot helpers (`pgn.ts`, `boardSnapshot.ts`).
+  - `useChessClock.ts` & `clockStore.ts` - Clock state, 100 ms interval ticking, and remote clock/timeout validation isolated in `ClockStore` / `BoardClockContext` via `useSyncExternalStore` so `Board` does not re-render at 10 Hz.
+  - `matchPersistence.ts` - `localStorage` serialization and restoration for in-progress local/bot matches (`open-chess:current-match`).
+  - `useBotPlayer.ts` - Bot turn lifecycle, Coach stagger/pacing timers, abort cancellation, and Stockfish engine management.
+  - `usePrivateRoom.ts` - Online P2P room connection lifecycle, message protocol validation/handling, draw offers, and rematches.
   - `timeControl.ts` - Classic time control presets (Bullet, Blitz, Rapid, Untimed) and clock formatting.
   - `matchHistory.ts` - `localStorage` persistence for completed matches, review accuracy, and `computePlayerStats`.
   - `api/` - `types.ts`, `client.ts` (typed REST client for the Go backend), `authContext.ts`, and `AuthProvider.tsx` (JWT session persistence, batch sync on login, live match/accuracy/delete sync, and offline fallback).
   - `multiplayer/` - `types.ts` (room message protocol & invite code helpers) and `peerTransport.ts` (WebRTC P2P DataChannel via `peerjs`).
   - `bot/` - `stockfishEngine.ts` & `types.ts` for Bot opponent move generation.
-  - `review/` - `analysisEngine.ts` (Stockfish `MultiPV 2` evaluation with bounded LRU FEN cache), `classification.ts` (10 move categories), `coachComments.ts`, `openingBook.ts` (lazily initialized on first lookup), `useGameReview.ts`.
-  - `puzzles/` - `types.ts`, `puzzlesData.ts` (curated CC0 1.0 / public-domain tactics, openings, and endgames), and `puzzleEngine.ts` (move validation, solution replay, filtering, `localStorage` progress).
-  - `boardSettings.ts`, `pieceSets.ts`, `pieces.ts`, `CoachSettingsProvider.tsx` - Configuration and context providers.
-- **`components/`**: Reusable UI components (`Board.tsx`, `ChessClock.tsx`, `EvaluationBar.tsx`, `GameReviewPanel.tsx`, `PuzzleTrainer.tsx`, `CoachCard.tsx`, `MatchSetupPanel.tsx`, `MatchHistoryList.tsx`, `MaterialBar.tsx`, `ClassificationBadge.tsx`, `PromotionDialog.tsx`, `PieceIcon.tsx`).
+  - `review/` - `analysisEngine.ts` (Stockfish `MultiPV 2` evaluation with bounded LRU FEN cache), `classification.ts` (10 move categories), `coachComments.ts`, `openingBook.ts` (lazily initialized on first lookup), `useGameReview.ts`, and `useReviewBoardController.ts` (shared game-review board navigation, keyboard shortcuts, ply/variation audio, variation promotions, and PGN export notice reused by `BoardPage.tsx` and `LearnPage.tsx`).
+  - `puzzles/` - `types.ts`, `puzzlesData.ts` (curated CC0 1.0 / public-domain tactics, openings, and endgames), and `puzzleEngine.ts` (move validation, solution replay, filtering, local-only `localStorage` progress).
+  - `boardSettings.ts`, `pieceSets.ts`, `pieces.ts`, `BoardProvider.tsx`, `boardContext.ts`, `CoachSettingsProvider.tsx`, `coachSettingsContext.ts` - Configuration and context providers.
+- **`components/`**: Reusable UI components:
+  - `Board.tsx` - Accessible `role="grid"` chessboard composed with `boardArrows.ts` (SVG arrow geometry & coordinate mapping), `useBoardInteraction.ts` (pointer drag, right-click annotations, premoves, move animations, and roving `tabIndex` keyboard navigation), and `BoardOverlays.tsx` (SVG arrow layers, classification badge overlay, and drag ghost).
+  - `ChessClock.tsx`, `EvaluationBar.tsx`, `GameReviewPanel.tsx`, `PuzzleTrainer.tsx`, `CoachCard.tsx`, `MatchSetupPanel.tsx`, `MatchHistoryList.tsx`, `MaterialBar.tsx`, `ClassificationBadge.tsx`, `PromotionDialog.tsx`, `PieceIcon.tsx`.
 - **`layout/`**: `AppLayout.tsx` and `icons.tsx`.
 - **`audio/` & `theme/`**: Sound effects and theme definitions.
 
