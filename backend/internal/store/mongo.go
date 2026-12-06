@@ -282,10 +282,24 @@ func (s *MongoStore) upsertSingleDoc(ctx context.Context, oid bson.ObjectID, m m
 	return saved.toModel(), nil
 }
 
+func (s *MongoStore) ensureUserExists(ctx context.Context, oid bson.ObjectID) error {
+	count, err := s.users.CountDocuments(ctx, bson.M{"_id": oid}, options.Count().SetLimit(1))
+	if err != nil {
+		return err
+	}
+	if count == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 func (s *MongoStore) UpsertMatch(ctx context.Context, match model.Match) (model.Match, model.PlayerStats, error) {
 	oid, err := bson.ObjectIDFromHex(match.UserID)
 	if err != nil {
 		return model.Match{}, model.PlayerStats{}, ErrNotFound
+	}
+	if err := s.ensureUserExists(ctx, oid); err != nil {
+		return model.Match{}, model.PlayerStats{}, err
 	}
 	saved, err := s.upsertSingleDoc(ctx, oid, match)
 	if err != nil {
@@ -299,6 +313,9 @@ func (s *MongoStore) SyncMatches(ctx context.Context, userID string, matches []m
 	oid, err := bson.ObjectIDFromHex(userID)
 	if err != nil {
 		return nil, model.PlayerStats{}, ErrNotFound
+	}
+	if err := s.ensureUserExists(ctx, oid); err != nil {
+		return nil, model.PlayerStats{}, err
 	}
 	for _, m := range matches {
 		m.UserID = userID
@@ -355,6 +372,9 @@ func (s *MongoStore) ClearMatches(ctx context.Context, userID string) (model.Pla
 	oid, err := bson.ObjectIDFromHex(userID)
 	if err != nil {
 		return model.PlayerStats{}, ErrNotFound
+	}
+	if err := s.ensureUserExists(ctx, oid); err != nil {
+		return model.PlayerStats{}, err
 	}
 	if _, err := s.matches.DeleteMany(ctx, bson.M{"userId": oid}); err != nil {
 		return model.PlayerStats{}, err

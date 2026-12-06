@@ -37,9 +37,67 @@ export interface ApiClient {
   clearMatches(token: string): Promise<{ stats: PlayerStats }>;
 }
 
+export const DEFAULT_REQUEST_TIMEOUT_MS = 10_000;
+
 export interface CreateApiClientOptions {
   baseUrl?: string;
   fetchFn?: typeof fetch;
+  timeoutMs?: number;
+}
+
+function createRequestSignal(
+  timeoutMs: number,
+  callerSignal?: AbortSignal | null,
+): { signal?: AbortSignal; cleanup: () => void } {
+  if (timeoutMs <= 0) {
+    return { signal: callerSignal ?? undefined, cleanup: () => {} };
+  }
+
+  let timeoutSignal: AbortSignal;
+  let cleanup = () => {};
+
+  if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
+    timeoutSignal = AbortSignal.timeout(timeoutMs);
+  } else {
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      controller.abort(new DOMException("Tempo limite da requisição excedido.", "TimeoutError"));
+    }, timeoutMs);
+    timeoutSignal = controller.signal;
+    cleanup = () => clearTimeout(timer);
+  }
+
+  if (!callerSignal) {
+    return { signal: timeoutSignal, cleanup };
+  }
+
+  if (typeof AbortSignal !== "undefined" && typeof AbortSignal.any === "function") {
+    return { signal: AbortSignal.any([callerSignal, timeoutSignal]), cleanup };
+  }
+
+  const combined = new AbortController();
+  const forwardAbort = (source: AbortSignal) => {
+    if (!combined.signal.aborted) {
+      combined.abort(source.reason);
+    }
+  };
+  if (callerSignal.aborted) {
+    forwardAbort(callerSignal);
+  } else if (timeoutSignal.aborted) {
+    forwardAbort(timeoutSignal);
+  } else {
+    const onCallerAbort = () => forwardAbort(callerSignal);
+    const onTimeoutAbort = () => forwardAbort(timeoutSignal);
+    callerSignal.addEventListener("abort", onCallerAbort, { once: true });
+    timeoutSignal.addEventListener("abort", onTimeoutAbort, { once: true });
+    const prevCleanup = cleanup;
+    cleanup = () => {
+      prevCleanup();
+      callerSignal.removeEventListener("abort", onCallerAbort);
+      timeoutSignal.removeEventListener("abort", onTimeoutAbort);
+    };
+  }
+  return { signal: combined.signal, cleanup };
 }
 
 export function createApiClient(options?: CreateApiClientOptions): ApiClient {
@@ -50,26 +108,35 @@ export function createApiClient(options?: CreateApiClientOptions): ApiClient {
       : "");
   const baseUrl = rawBase.replace(/\/+$/, "");
   const fetchImpl = options?.fetchFn ?? ((input: RequestInfo | URL, init?: RequestInit) => fetch(input, init));
+  const timeoutMs = options?.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
 
   async function request<T>(
     path: string,
     init: RequestInit & { token?: string },
   ): Promise<T> {
+    const { token, signal: callerSignal, ...fetchInit } = init;
     const headers: Record<string, string> = {};
-    if (init.body !== undefined) {
+    if (fetchInit.body !== undefined) {
       headers["Content-Type"] = "application/json";
     }
-    if (init.token) {
-      headers.Authorization = `Bearer ${init.token}`;
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
     }
 
-    const res = await fetchImpl(`${baseUrl}${path}`, {
-      ...init,
-      headers: {
-        ...headers,
-        ...(init.headers as Record<string, string> | undefined),
-      },
-    });
+    const { signal, cleanup } = createRequestSignal(timeoutMs, callerSignal);
+    let res: Response;
+    try {
+      res = await fetchImpl(`${baseUrl}${path}`, {
+        ...fetchInit,
+        signal,
+        headers: {
+          ...headers,
+          ...(fetchInit.headers as Record<string, string> | undefined),
+        },
+      });
+    } finally {
+      cleanup();
+    }
 
     const text = await res.text();
     let data: unknown = null;

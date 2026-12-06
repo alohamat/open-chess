@@ -98,37 +98,48 @@ export default function ProfilePage() {
         className="grid gap-4 rounded-sm border-2 border-line bg-surface p-4 sm:p-5"
       >
         {user ? (
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="grid gap-1">
-              <h2 id="account-title" className="font-display text-xl font-bold">
-                @{user.username}
-              </h2>
-              <p
-                role="status"
-                aria-live="polite"
-                className="text-sm font-semibold text-ink-soft"
-              >
-                {formatSyncStatusLabel(syncStatus)}
-              </p>
+          <div className="grid gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="grid gap-1">
+                <h2 id="account-title" className="font-display text-xl font-bold">
+                  @{user.username}
+                </h2>
+                <p
+                  role="status"
+                  aria-live="polite"
+                  className="text-sm font-semibold text-ink-soft"
+                >
+                  {formatSyncStatusLabel(syncStatus)}
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void syncNow()}
+                  disabled={syncStatus === "syncing"}
+                  className="min-h-11 rounded-sm border-2 border-line bg-paper px-3 py-1.5 text-sm font-semibold hover:bg-surface-strong active:translate-y-px disabled:opacity-60"
+                >
+                  {syncStatus === "syncing" ? "Sincronizando..." : "Sincronizar agora"}
+                </button>
+                <button
+                  type="button"
+                  onClick={logout}
+                  className="min-h-11 rounded-sm border-2 border-line bg-paper px-3 py-1.5 text-sm font-semibold hover:bg-surface-strong active:translate-y-px"
+                >
+                  Sair da conta
+                </button>
+              </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => void syncNow()}
-                disabled={syncStatus === "syncing"}
-                className="min-h-11 rounded-sm border-2 border-line bg-paper px-3 py-1.5 text-sm font-semibold hover:bg-surface-strong active:translate-y-px disabled:opacity-60"
+            {authError && (
+              <p
+                role="alert"
+                className="rounded-sm border-2 border-line bg-paper px-3 py-2 text-sm font-semibold"
               >
-                {syncStatus === "syncing" ? "Sincronizando..." : "Sincronizar agora"}
-              </button>
-              <button
-                type="button"
-                onClick={logout}
-                className="min-h-11 rounded-sm border-2 border-line bg-paper px-3 py-1.5 text-sm font-semibold hover:bg-surface-strong active:translate-y-px"
-              >
-                Sair da conta
-              </button>
-            </div>
+                {authError}
+              </p>
+            )}
           </div>
         ) : (
           <div className="grid gap-4">

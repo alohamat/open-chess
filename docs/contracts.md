@@ -56,7 +56,10 @@ All error responses return `{ "error": "<mensagem em PT-BR>" }`.
 - **Vite Dev API Proxy**:
   - `frontend/vite.config.ts` proxies `/api` to `VITE_DEV_API_PROXY` (defaults to `http://localhost:8080`). Production deployments can set `VITE_API_BASE_URL`.
 - **Browser Storage (`localStorage`)**:
-  - User preferences (board settings, coach settings, sound, theme), auth session (`open-chess:auth-session`), match history cache/fallback (`open-chess:match-history`), and puzzle progress (`open-chess:puzzle-progress`).
+  - User preferences (board settings, coach settings, sound, theme), auth session (`open-chess:auth-session`), match history cache/fallback (`open-chess:match-history`), match history owner (`open-chess:match-history-owner`), offline deletion tombstones (`open-chess:pending-match-deletions`), current match snapshot (`open-chess:current-match`), and puzzle progress (`open-chess:puzzle-progress`).
+  - Logging out clears `open-chess:match-history`, `open-chess:pending-match-deletions`, and `open-chess:match-history-owner` to prevent cross-account match leakage on subsequent sign-ins.
+  - On reconnect/sync, pending offline deletions (`clearAll` and `deletedIds`) are reconciled via `DELETE /api/matches` and `DELETE /api/matches/{id}` (treating `404` as already reconciled) before `POST /api/matches/sync`.
+  - API requests default to a 10-second timeout (`AbortSignal.timeout`), and `4xx` client/validation responses surface their server message without marking the backend as `"offline"`.
 - **PGN Import/Export**:
   - Handled client-side in `frontend/src/chess/pgn.ts` using `chess.js`.
 

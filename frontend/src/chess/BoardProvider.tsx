@@ -44,6 +44,10 @@ function resolveOpponentLabel(config: MatchConfig, roomCode: string | null): str
   return config.coachMode ? `Bot treinador (${elo})` : `Stockfish (${elo})`;
 }
 
+function hasAccuracyValue(white: number | null, black: number | null): boolean {
+  return white !== null || black !== null;
+}
+
 export interface BoardProviderProps {
   children: ReactNode;
   gameOptions?: UseChessGameOptions;
@@ -90,6 +94,7 @@ export function BoardProvider({ children, gameOptions }: BoardProviderProps) {
   });
 
   const savedMatchIdRef = useRef<string | null>(null);
+  const recordedAccuracyKeyRef = useRef<string | null>(null);
   useEffect(() => {
     if (status.kind === "playing" || history.length === 0) return;
     if (savedMatchIdRef.current === chess.matchId) return;
@@ -131,6 +136,20 @@ export function BoardProvider({ children, gameOptions }: BoardProviderProps) {
             : "Oponente"
           : "Pretas";
 
+    const initialAccuracy = hasAccuracyValue(
+      review.summary.whiteAccuracy,
+      review.summary.blackAccuracy,
+    )
+      ? {
+          white: review.summary.whiteAccuracy,
+          black: review.summary.blackAccuracy,
+        }
+      : null;
+
+    if (initialAccuracy) {
+      recordedAccuracyKeyRef.current = `${chess.matchId}:${initialAccuracy.white}:${initialAccuracy.black}`;
+    }
+
     recordMatch({
       id: chess.matchId,
       playedAt: new Date().toISOString(),
@@ -143,12 +162,7 @@ export function BoardProvider({ children, gameOptions }: BoardProviderProps) {
       resultReason: resolveResultReason(status),
       timeControl: chess.config.timeControl.label,
       movesCount: Math.ceil(history.length / 2),
-      accuracy: review.summary
-        ? {
-            white: review.summary.whiteAccuracy,
-            black: review.summary.blackAccuracy,
-          }
-        : null,
+      accuracy: initialAccuracy,
       pgn,
     });
   }, [
@@ -164,9 +178,15 @@ export function BoardProvider({ children, gameOptions }: BoardProviderProps) {
     user?.username,
   ]);
 
-  const recordedAccuracyKeyRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!review.summary || status.kind === "playing" || history.length === 0) return;
+    if (
+      status.kind === "playing" ||
+      history.length === 0 ||
+      savedMatchIdRef.current !== chess.matchId ||
+      !hasAccuracyValue(review.summary.whiteAccuracy, review.summary.blackAccuracy)
+    ) {
+      return;
+    }
     const key = `${chess.matchId}:${review.summary.whiteAccuracy}:${review.summary.blackAccuracy}`;
     if (recordedAccuracyKeyRef.current === key) return;
     recordedAccuracyKeyRef.current = key;

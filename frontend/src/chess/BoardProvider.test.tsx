@@ -1,21 +1,28 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, Link } from "react-router-dom";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SoundProvider } from "../audio/SoundProvider";
 import BoardPage from "../pages/BoardPage";
 import { AuthProvider } from "./api/AuthProvider";
+import { useAuth } from "./api/authContext";
+import { createApiClient, type ApiClient } from "./api/client";
 import { BoardProvider } from "./BoardProvider";
 import { CoachSettingsProvider } from "./CoachSettingsProvider";
-import { CURRENT_MATCH_STORAGE_KEY } from "./useChessGame";
 
-function TestApp() {
+function SyncStatusBadge() {
+  const { syncStatus } = useAuth();
+  return <div data-testid="sync-status">{syncStatus}</div>;
+}
+
+function TestApp({ apiClient }: { apiClient?: ApiClient }) {
   return (
     <MemoryRouter initialEntries={["/"]}>
       <SoundProvider>
         <CoachSettingsProvider>
-          <AuthProvider>
+          <AuthProvider apiClient={apiClient}>
             <BoardProvider>
+              <SyncStatusBadge />
               <nav>
                 <Link to="/">Tabuleiro</Link>
                 <Link to="/other">Outra aba</Link>
@@ -34,7 +41,7 @@ function TestApp() {
 
 describe("BoardProvider", () => {
   beforeEach(() => {
-    localStorage.removeItem(CURRENT_MATCH_STORAGE_KEY);
+    localStorage.clear();
   });
 
   it("preserves board state when switching routes and returning to BoardPage", async () => {
@@ -76,5 +83,100 @@ describe("BoardProvider", () => {
     render(<TestApp />);
 
     expect(screen.getByText(/Vez das Pretas/i)).toBeInTheDocument();
+  });
+
+  it("sends a single POST /api/matches on match completion without spurious PATCH accuracy or offline status (#27)", async () => {
+    const user = userEvent.setup();
+    const emptyStats = {
+      totalGames: 0,
+      ratedGames: 0,
+      wins: 0,
+      draws: 0,
+      losses: 0,
+      winRate: 0,
+      averageAccuracy: null,
+      reviewedGames: 0,
+    };
+
+    localStorage.setItem(
+      "open-chess:auth-session",
+      JSON.stringify({
+        token: "jwt-race",
+        user: {
+          id: "u-race",
+          username: "Alekhine",
+          createdAt: "2026-12-04T10:00:00Z",
+          stats: emptyStats,
+        },
+      }),
+    );
+
+    const requests: Array<{ method: string; url: string; body: unknown }> = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      const body = init?.body ? JSON.parse(String(init.body)) : null;
+      requests.push({ method, url, body });
+
+      if (url.endsWith("/api/matches/sync") && method === "POST") {
+        return new Response(JSON.stringify({ matches: [], stats: emptyStats }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/api/matches") && method === "POST") {
+        return new Response(
+          JSON.stringify({
+            match: body,
+            stats: { ...emptyStats, totalGames: 1 },
+          }),
+          { status: 201, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/accuracy") && method === "PATCH") {
+        return new Response(JSON.stringify({ error: "Partida não encontrada." }), {
+          status: 404,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      throw new Error(`Unexpected request: ${method} ${url}`);
+    });
+
+    const api = createApiClient({ baseUrl: "http://localhost:8080", fetchFn: fetchMock });
+    render(<TestApp apiClient={api} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("sync-status")).toHaveTextContent("synced");
+    });
+
+    // Play Fool's Mate in 2-player local mode (no review accuracy computed)
+    await user.click(screen.getByText(/2 jogadores/i));
+    await user.click(screen.getByRole("button", { name: /iniciar partida/i }));
+    await user.click(screen.getByRole("button", { name: /^f2,/i }));
+    await user.click(screen.getByRole("button", { name: /^f3,/i }));
+    await user.click(screen.getByRole("button", { name: /^e7,/i }));
+    await user.click(screen.getByRole("button", { name: /^e5,/i }));
+    await user.click(screen.getByRole("button", { name: /^g2,/i }));
+    await user.click(screen.getByRole("button", { name: /^g4,/i }));
+    await user.click(screen.getByRole("button", { name: /^d8,/i }));
+    await user.click(screen.getByRole("button", { name: /^h4,/i }));
+
+    await waitFor(() => {
+      expect(requests.some((r) => r.method === "POST" && r.url.endsWith("/api/matches"))).toBe(
+        true,
+      );
+    });
+
+    const postRequests = requests.filter(
+      (r) => r.method === "POST" && r.url.endsWith("/api/matches"),
+    );
+    const patchRequests = requests.filter(
+      (r) => r.method === "PATCH" && r.url.includes("/accuracy"),
+    );
+
+    expect(postRequests).toHaveLength(1);
+    expect((postRequests[0].body as { accuracy: unknown }).accuracy).toBeNull();
+    expect(patchRequests).toHaveLength(0);
+    expect(screen.getByTestId("sync-status")).toHaveTextContent("synced");
   });
 });

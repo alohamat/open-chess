@@ -1,7 +1,12 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { saveMatchToHistory, type SavedMatch } from "../matchHistory";
+import {
+  MATCH_HISTORY_STORAGE_KEY,
+  readMatchHistory,
+  saveMatchToHistory,
+  type SavedMatch,
+} from "../matchHistory";
 import { AuthProvider } from "./AuthProvider";
 import { useAuth } from "./authContext";
 import { createApiClient } from "./client";
@@ -145,5 +150,650 @@ describe("AuthProvider & API sync (#23)", () => {
     expect(result.current.matches.map((m) => m.id)).toEqual(["offline-m1"]);
     expect(result.current.stats.wins).toBe(1);
     expect(result.current.user?.username).toBe("Morphy");
+  });
+
+  it("serializes PATCH /api/matches/{id}/accuracy after an in-flight POST /api/matches (#27)", async () => {
+    const emptyStats = {
+      totalGames: 0,
+      ratedGames: 0,
+      wins: 0,
+      draws: 0,
+      losses: 0,
+      winRate: 0,
+      averageAccuracy: null,
+      reviewedGames: 0,
+    };
+    window.localStorage.setItem(
+      "open-chess:auth-session",
+      JSON.stringify({
+        token: "jwt-order",
+        user: {
+          id: "u-order",
+          username: "Botvinnik",
+          createdAt: "2026-12-04T10:00:00Z",
+          stats: emptyStats,
+        },
+      }),
+    );
+
+    let resolveCreate!: () => void;
+    const callOrder: string[] = [];
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+
+      if (url.endsWith("/api/matches/sync") && method === "POST") {
+        return new Response(JSON.stringify({ matches: [], stats: emptyStats }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/api/matches") && method === "POST") {
+        callOrder.push("POST:start");
+        await new Promise<void>((resolve) => {
+          resolveCreate = resolve;
+        });
+        callOrder.push("POST:end");
+        return new Response(
+          JSON.stringify({
+            match: JSON.parse(String(init?.body)),
+            stats: {
+              ...emptyStats,
+              totalGames: 1,
+              ratedGames: 1,
+              wins: 1,
+              winRate: 100,
+            },
+          }),
+          { status: 201, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/api/matches/race-m1/accuracy") && method === "PATCH") {
+        callOrder.push("PATCH");
+        return new Response(
+          JSON.stringify({
+            match: { ...sampleMatch("race-m1"), accuracy: { white: 93.5, black: 81.0 } },
+            stats: {
+              ...emptyStats,
+              totalGames: 1,
+              ratedGames: 1,
+              wins: 1,
+              winRate: 100,
+              averageAccuracy: 93.5,
+              reviewedGames: 1,
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      throw new Error(`Unexpected request: ${method} ${url}`);
+    });
+
+    const api = createApiClient({ baseUrl: "http://localhost:8080", fetchFn: fetchMock });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <AuthProvider apiClient={api}>{children}</AuthProvider>
+    );
+    const { result } = renderHook(() => useAuth(), { wrapper });
+
+    await waitFor(() => {
+      expect(result.current.syncStatus).toBe("synced");
+    });
+
+    act(() => {
+      result.current.recordMatch({ ...sampleMatch("race-m1"), accuracy: null });
+      result.current.recordMatchAccuracy("race-m1", { white: 93.5, black: 81.0 });
+    });
+
+    // While POST is still in flight, PATCH must not have fired yet
+    expect(callOrder).toEqual(["POST:start"]);
+
+    await act(async () => {
+      resolveCreate();
+    });
+
+    await waitFor(() => {
+      expect(callOrder).toEqual(["POST:start", "POST:end", "PATCH"]);
+      expect(result.current.syncStatus).toBe("synced");
+      expect(result.current.stats.averageAccuracy).toBe(93.5);
+    });
+  });
+
+  it("clears match history on logout so Account A matches never leak into Account B (#27)", async () => {
+    const emptyStats = {
+      totalGames: 0,
+      ratedGames: 0,
+      wins: 0,
+      draws: 0,
+      losses: 0,
+      winRate: 0,
+      averageAccuracy: null,
+      reviewedGames: 0,
+    };
+    const accountAMatch = sampleMatch("account-a-m1");
+    const syncedPayloadsByToken: Record<string, string[][]> = {};
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      const authHeader = (init?.headers as Record<string, string> | undefined)?.Authorization ?? "";
+
+      if (url.endsWith("/api/auth/login") && method === "POST") {
+        const { username } = JSON.parse(String(init?.body)) as { username: string };
+        if (username === "AccountA") {
+          return new Response(
+            JSON.stringify({
+              token: "jwt-a",
+              user: { id: "u-a", username: "AccountA", createdAt: "2026-12-04T10:00:00Z", stats: emptyStats },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            token: "jwt-b",
+            user: { id: "u-b", username: "AccountB", createdAt: "2026-12-04T10:00:00Z", stats: emptyStats },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      if (url.endsWith("/api/matches/sync") && method === "POST") {
+        const body = JSON.parse(String(init?.body)) as { matches: SavedMatch[] };
+        syncedPayloadsByToken[authHeader] = syncedPayloadsByToken[authHeader] ?? [];
+        syncedPayloadsByToken[authHeader].push(body.matches.map((m) => m.id));
+
+        if (authHeader === "Bearer jwt-a") {
+          return new Response(
+            JSON.stringify({
+              matches: [accountAMatch],
+              stats: { ...emptyStats, totalGames: 1, ratedGames: 1, wins: 1, winRate: 100 },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            matches: body.matches,
+            stats: emptyStats,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      throw new Error(`Unexpected request: ${method} ${url}`);
+    });
+
+    const api = createApiClient({ baseUrl: "http://localhost:8080", fetchFn: fetchMock });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <AuthProvider apiClient={api}>{children}</AuthProvider>
+    );
+    const { result } = renderHook(() => useAuth(), { wrapper });
+
+    await act(async () => {
+      await result.current.login("AccountA", "secret123");
+    });
+
+    expect(result.current.matches.map((m) => m.id)).toEqual(["account-a-m1"]);
+    expect(readMatchHistory().map((m) => m.id)).toEqual(["account-a-m1"]);
+
+    act(() => {
+      result.current.logout();
+    });
+
+    expect(result.current.user).toBeNull();
+    expect(result.current.matches).toEqual([]);
+    expect(window.localStorage.getItem(MATCH_HISTORY_STORAGE_KEY)).toBeNull();
+
+    await act(async () => {
+      await result.current.login("AccountB", "secret123");
+    });
+
+    expect(syncedPayloadsByToken["Bearer jwt-b"]).toEqual([[]]);
+    expect(result.current.matches).toEqual([]);
+  });
+
+  it("reconciles offline match deletions on reconnect without resurrecting deleted matches (#27)", async () => {
+    const serverMatches = new Map<string, SavedMatch>([
+      ["m-keep", sampleMatch("m-keep")],
+      ["m-delete", sampleMatch("m-delete")],
+    ]);
+    let online = true;
+    const callOrder: string[] = [];
+
+    const makeStats = () => ({
+      totalGames: serverMatches.size,
+      ratedGames: serverMatches.size,
+      wins: serverMatches.size,
+      draws: 0,
+      losses: 0,
+      winRate: serverMatches.size > 0 ? 100 : 0,
+      averageAccuracy: serverMatches.size > 0 ? 91.2 : null,
+      reviewedGames: serverMatches.size,
+    });
+
+    window.localStorage.setItem(
+      "open-chess:auth-session",
+      JSON.stringify({
+        token: "jwt-del",
+        user: {
+          id: "u-del",
+          username: "Karpov",
+          createdAt: "2026-12-04T10:00:00Z",
+          stats: makeStats(),
+        },
+      }),
+    );
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (!online) {
+        throw new TypeError("Failed to fetch");
+      }
+      const url = String(input);
+      const method = init?.method ?? "GET";
+
+      if (method === "DELETE" && url.includes("/api/matches/")) {
+        const id = decodeURIComponent(url.split("/api/matches/")[1]);
+        callOrder.push(`DELETE:${id}`);
+        if (!serverMatches.has(id)) {
+          return new Response(JSON.stringify({ error: "Partida não encontrada." }), {
+            status: 404,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        serverMatches.delete(id);
+        return new Response(JSON.stringify({ stats: makeStats() }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+
+      if (method === "POST" && url.endsWith("/api/matches/sync")) {
+        callOrder.push("SYNC");
+        const body = JSON.parse(String(init?.body)) as { matches: SavedMatch[] };
+        for (const m of body.matches) {
+          serverMatches.set(m.id, m);
+        }
+        return new Response(
+          JSON.stringify({
+            matches: Array.from(serverMatches.values()),
+            stats: makeStats(),
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      throw new Error(`Unexpected request: ${method} ${url}`);
+    });
+
+    const api = createApiClient({ baseUrl: "http://localhost:8080", fetchFn: fetchMock });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <AuthProvider apiClient={api}>{children}</AuthProvider>
+    );
+    const { result } = renderHook(() => useAuth(), { wrapper });
+
+    await waitFor(() => {
+      expect(result.current.syncStatus).toBe("synced");
+      expect(result.current.matches.map((m) => m.id)).toEqual(["m-keep", "m-delete"]);
+    });
+
+    // Go offline and delete an existing server match + a match created offline
+    online = false;
+    callOrder.length = 0;
+
+    act(() => {
+      result.current.recordMatch(sampleMatch("m-temp-offline"));
+      result.current.removeMatch("m-temp-offline");
+      result.current.removeMatch("m-delete");
+    });
+
+    await waitFor(() => {
+      expect(result.current.syncStatus).toBe("offline");
+    });
+    expect(result.current.matches.map((m) => m.id)).toEqual(["m-keep"]);
+
+    // Reconnect and sync
+    online = true;
+    await act(async () => {
+      await result.current.syncNow();
+    });
+
+    expect(result.current.syncStatus).toBe("synced");
+    expect(callOrder.indexOf("DELETE:m-delete")).toBeGreaterThanOrEqual(0);
+    expect(callOrder.indexOf("DELETE:m-delete")).toBeLessThan(callOrder.indexOf("SYNC"));
+    expect(result.current.matches.map((m) => m.id)).toEqual(["m-keep"]);
+    expect(serverMatches.has("m-delete")).toBe(false);
+  });
+
+  it("reconciles offline clearAllMatches on reconnect without resurrecting old matches (#27)", async () => {
+    const serverMatches = new Map<string, SavedMatch>([
+      ["m-1", sampleMatch("m-1")],
+      ["m-2", sampleMatch("m-2")],
+    ]);
+    let online = true;
+    const callOrder: string[] = [];
+
+    const makeStats = () => ({
+      totalGames: serverMatches.size,
+      ratedGames: serverMatches.size,
+      wins: serverMatches.size,
+      draws: 0,
+      losses: 0,
+      winRate: serverMatches.size > 0 ? 100 : 0,
+      averageAccuracy: serverMatches.size > 0 ? 91.2 : null,
+      reviewedGames: serverMatches.size,
+    });
+
+    window.localStorage.setItem(
+      "open-chess:auth-session",
+      JSON.stringify({
+        token: "jwt-clear",
+        user: {
+          id: "u-clear",
+          username: "Spassky",
+          createdAt: "2026-12-04T10:00:00Z",
+          stats: makeStats(),
+        },
+      }),
+    );
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (!online) {
+        throw new TypeError("Failed to fetch");
+      }
+      const url = String(input);
+      const method = init?.method ?? "GET";
+
+      if (method === "DELETE" && url.endsWith("/api/matches")) {
+        callOrder.push("CLEAR_ALL");
+        serverMatches.clear();
+        return new Response(JSON.stringify({ stats: makeStats() }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+
+      if (method === "POST" && url.endsWith("/api/matches/sync")) {
+        callOrder.push("SYNC");
+        const body = JSON.parse(String(init?.body)) as { matches: SavedMatch[] };
+        for (const m of body.matches) {
+          serverMatches.set(m.id, m);
+        }
+        return new Response(
+          JSON.stringify({
+            matches: Array.from(serverMatches.values()),
+            stats: makeStats(),
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      throw new Error(`Unexpected request: ${method} ${url}`);
+    });
+
+    const api = createApiClient({ baseUrl: "http://localhost:8080", fetchFn: fetchMock });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <AuthProvider apiClient={api}>{children}</AuthProvider>
+    );
+    const { result } = renderHook(() => useAuth(), { wrapper });
+
+    await waitFor(() => {
+      expect(result.current.syncStatus).toBe("synced");
+      expect(result.current.matches).toHaveLength(2);
+    });
+
+    online = false;
+    callOrder.length = 0;
+
+    act(() => {
+      result.current.clearAllMatches();
+      result.current.recordMatch(sampleMatch("m-after-clear"));
+    });
+
+    await waitFor(() => {
+      expect(result.current.syncStatus).toBe("offline");
+    });
+
+    online = true;
+    await act(async () => {
+      await result.current.syncNow();
+    });
+
+    expect(result.current.syncStatus).toBe("synced");
+    expect(callOrder).toEqual(["CLEAR_ALL", "SYNC"]);
+    expect(result.current.matches.map((m) => m.id)).toEqual(["m-after-clear"]);
+  });
+
+  it("surfaces 4xx errors without marking offline, while marking 5xx as offline (#27)", async () => {
+    const emptyStats = {
+      totalGames: 0,
+      ratedGames: 0,
+      wins: 0,
+      draws: 0,
+      losses: 0,
+      winRate: 0,
+      averageAccuracy: null,
+      reviewedGames: 0,
+    };
+
+    window.localStorage.setItem(
+      "open-chess:auth-session",
+      JSON.stringify({
+        token: "jwt-err",
+        user: {
+          id: "u-err",
+          username: "Petrosian",
+          createdAt: "2026-12-04T10:00:00Z",
+          stats: emptyStats,
+        },
+      }),
+    );
+
+    let mode: "ok" | "400" | "500" = "ok";
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+
+      if (url.endsWith("/api/matches/sync") && method === "POST") {
+        if (mode === "500") {
+          return new Response(JSON.stringify({ error: "Erro interno" }), {
+            status: 500,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return new Response(JSON.stringify({ matches: [], stats: emptyStats }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+
+      if (url.endsWith("/api/matches") && method === "POST") {
+        if (mode === "400") {
+          return new Response(
+            JSON.stringify({ error: "PGN da partida é obrigatório." }),
+            { status: 400, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            match: JSON.parse(String(init?.body)),
+            stats: { ...emptyStats, totalGames: 1 },
+          }),
+          { status: 201, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      throw new Error(`Unexpected request: ${method} ${url}`);
+    });
+
+    const api = createApiClient({ baseUrl: "http://localhost:8080", fetchFn: fetchMock });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <AuthProvider apiClient={api}>{children}</AuthProvider>
+    );
+    const { result } = renderHook(() => useAuth(), { wrapper });
+
+    await waitFor(() => {
+      expect(result.current.syncStatus).toBe("synced");
+    });
+
+    // 400 validation error must NOT mark offline and must surface error message
+    mode = "400";
+    act(() => {
+      result.current.recordMatch({ ...sampleMatch("bad-pgn"), pgn: "" });
+    });
+
+    await waitFor(() => {
+      expect(result.current.authError).toBe("PGN da partida é obrigatório.");
+    });
+    expect(result.current.syncStatus).not.toBe("offline");
+    expect(result.current.syncStatus).not.toBe("syncing");
+
+    // Successful sync clears the 4xx error
+    mode = "ok";
+    await act(async () => {
+      await result.current.syncNow();
+    });
+    expect(result.current.syncStatus).toBe("synced");
+    expect(result.current.authError).toBeNull();
+
+    // 500 server error DOES mark offline
+    mode = "500";
+    await act(async () => {
+      await result.current.syncNow();
+    });
+    expect(result.current.syncStatus).toBe("offline");
+  });
+
+  it("aborts hanging API requests via timeout so login and sync never hang indefinitely (#27)", async () => {
+    const hangingFetch = vi.fn(
+      (_input: RequestInfo | URL, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          const onAbort = () => {
+            const err = new DOMException("The operation was aborted due to timeout", "TimeoutError");
+            reject(err);
+          };
+          if (init?.signal?.aborted) {
+            onAbort();
+            return;
+          }
+          init?.signal?.addEventListener("abort", onAbort, { once: true });
+        }),
+    );
+
+    const api = createApiClient({
+      baseUrl: "http://localhost:8080",
+      fetchFn: hangingFetch,
+      timeoutMs: 40,
+    });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <AuthProvider apiClient={api}>{children}</AuthProvider>
+    );
+    const { result } = renderHook(() => useAuth(), { wrapper });
+
+    let ok = true;
+    await act(async () => {
+      ok = await result.current.login("Tal", "secret123");
+    });
+
+    expect(ok).toBe(false);
+    expect(result.current.isAuthenticating).toBe(false);
+    expect(result.current.authError).toBeTruthy();
+  });
+
+  it("preserves >100-match server stats without jumping when toggling syncing/offline or mutating locally (#27)", async () => {
+    const serverTotalStats = {
+      totalGames: 150,
+      ratedGames: 150,
+      wins: 90,
+      draws: 15,
+      losses: 45,
+      winRate: 60,
+      averageAccuracy: 82.0,
+      reviewedGames: 50,
+    };
+    const cachedMatches = Array.from({ length: 100 }, (_, idx) =>
+      sampleMatch(`cached-${idx}`),
+    );
+
+    window.localStorage.setItem(
+      "open-chess:auth-session",
+      JSON.stringify({
+        token: "jwt-150",
+        user: {
+          id: "u-150",
+          username: "Carlsen",
+          createdAt: "2026-12-04T10:00:00Z",
+          stats: serverTotalStats,
+        },
+      }),
+    );
+
+    let syncAttempt = 0;
+    let rejectPendingSync!: (err: Error) => void;
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+
+      if (url.endsWith("/api/matches/sync") && method === "POST") {
+        syncAttempt += 1;
+        if (syncAttempt === 1) {
+          return new Response(
+            JSON.stringify({ matches: cachedMatches, stats: serverTotalStats }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Promise<Response>((_resolve, reject) => {
+          rejectPendingSync = reject;
+        });
+      }
+
+      throw new TypeError("Failed to fetch");
+    });
+
+    const api = createApiClient({ baseUrl: "http://localhost:8080", fetchFn: fetchMock });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <AuthProvider apiClient={api}>{children}</AuthProvider>
+    );
+    const { result } = renderHook(() => useAuth(), { wrapper });
+
+    await waitFor(() => {
+      expect(result.current.syncStatus).toBe("synced");
+    });
+    expect(result.current.matches).toHaveLength(100);
+    expect(result.current.stats.totalGames).toBe(150);
+    expect(result.current.stats.winRate).toBe(60);
+
+    // Start a sync -> syncStatus becomes "syncing", stats must NOT jump to 100 / 100%
+    let syncPromise!: Promise<void>;
+    act(() => {
+      syncPromise = result.current.syncNow();
+    });
+    expect(result.current.syncStatus).toBe("syncing");
+    expect(result.current.stats.totalGames).toBe(150);
+    expect(result.current.stats.winRate).toBe(60);
+
+    // Fail sync -> syncStatus becomes "offline", stats still must NOT jump to 100 / 100%
+    await act(async () => {
+      rejectPendingSync(new TypeError("Failed to fetch"));
+      await syncPromise;
+    });
+    expect(result.current.syncStatus).toBe("offline");
+    expect(result.current.stats.totalGames).toBe(150);
+    expect(result.current.stats.winRate).toBe(60);
+
+    // Play match #151 while offline -> incremental update on top of 150, NOT clobbered to 100
+    act(() => {
+      result.current.recordMatch({
+        ...sampleMatch("m-151"),
+        accuracy: null,
+      });
+    });
+    expect(result.current.stats.totalGames).toBe(151);
+    expect(result.current.stats.wins).toBe(91);
+
+    // Delete match #151 while offline -> returns to 150 / 90
+    act(() => {
+      result.current.removeMatch("m-151");
+    });
+    expect(result.current.stats.totalGames).toBe(150);
+    expect(result.current.stats.wins).toBe(90);
   });
 });
