@@ -20,7 +20,7 @@ Essential project context for AI coding agents working on **open-chess**. Keep t
   - `cd backend && go test ./...` - Run Go unit and HTTP API tests (`TEST_MONGO_URI=mongodb://localhost:27017 go test ./...` includes live MongoDB integration tests)
 
 ## Core Conventions
-- **TypeScript & React 19**: Functional components, hooks (`useChessGame`, `useGameReview`, `useAuth`), strict typing.
+- **TypeScript & React 19**: Functional components, modular hooks (`useChessGame` composing `useChessClock`, `useBotPlayer`, `usePrivateRoom`, and `matchPersistence`; `useGameReview` + `useReviewBoardController`; `useBoardInteraction`; `useAuth`), strict typing.
 - **Go Backend**: Standard `net/http` routing, `mongo-driver/v2`, `bcrypt` + `JWT` authentication, environment-driven configuration, and idempotent match/stats persistence.
 - **UI & Styling**: Tailwind CSS v4 (`@tailwindcss/vite`) with theme support (`Clássico`, `Escuro`, `Vidro`, etc.). UI copy is in Brazilian Portuguese.
 - **Chess Logic**: `chess.js` handles rules, FEN/PGN, and legal moves.

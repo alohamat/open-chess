@@ -65,7 +65,7 @@ All error responses return `{ "error": "<mensagem em PT-BR>" }`.
 - **Vite Dev API Proxy**:
   - `frontend/vite.config.ts` proxies `/api` to `VITE_DEV_API_PROXY` (defaults to `http://localhost:8080`). Production deployments can set `VITE_API_BASE_URL`.
 - **Browser Storage (`localStorage`)**:
-  - User preferences (board settings, coach settings, sound, theme), auth session (`open-chess:auth-session`), match history cache/fallback (`open-chess:match-history`), match history owner (`open-chess:match-history-owner`), offline deletion tombstones (`open-chess:pending-match-deletions`), current match snapshot (`open-chess:current-match`), and puzzle progress (`open-chess:puzzle-progress`).
+  - User preferences (board settings, coach settings, sound, theme), auth session (`open-chess:auth-session`), match history cache/fallback (`open-chess:match-history`), match history owner (`open-chess:match-history-owner`), offline deletion tombstones (`open-chess:pending-match-deletions`), current match snapshot (`open-chess:current-match`, managed by `frontend/src/chess/matchPersistence.ts`), and puzzle progress (`open-chess:puzzle-progress`, local-only).
   - Logging out clears `open-chess:match-history`, `open-chess:pending-match-deletions`, and `open-chess:match-history-owner` to prevent cross-account match leakage on subsequent sign-ins.
   - On reconnect/sync, pending offline deletions (`clearAll` and `deletedIds`) are reconciled via `DELETE /api/matches` and `DELETE /api/matches/{id}` (treating `404` as already reconciled) before `POST /api/matches/sync`.
   - API requests default to a 10-second timeout (`AbortSignal.timeout`), and `4xx` client/validation responses surface their server message without marking the backend as `"offline"`.
@@ -73,18 +73,19 @@ All error responses return `{ "error": "<mensagem em PT-BR>" }`.
   - Handled client-side in `frontend/src/chess/pgn.ts` using `chess.js`.
 
 ## Implemented Client-Side Contracts (Issue #21 & #29)
-- **Private Rooms P2P Protocol (`frontend/src/chess/multiplayer/types.ts`, `peerTransport.ts`, `useChessGame.ts`)**:
+- **Private Rooms P2P Protocol (`frontend/src/chess/multiplayer/types.ts`, `peerTransport.ts`, `usePrivateRoom.ts`, `useChessClock.ts`)**:
   - Transport: WebRTC DataChannel via `peerjs` (`open-chess-room-<CODE>` peer IDs), with invite URL `/?room=<CODE>`. Optional self-hosted signaling server settings can be configured via `VITE_PEER_HOST`, `VITE_PEER_PORT`, `VITE_PEER_PATH`, and `VITE_PEER_SECURE` (defaults to the PeerJS cloud server when unset).
   - Room Codes: 6-character codes generated via `crypto.getRandomValues()` with unbiased rejection sampling.
   - Messages (`RoomMessage` union): `hello`, `match-init`, `move`, `resign`, `timeout`, `draw-offer`, `draw-response`, `rematch-request`, `rematch-accept`, `leave`.
   - Protocol Validation & Authority:
-    - `isRoomMessage` performs per-message-type runtime schema validation (`chess.js` `validateFen`, algebraic squares, promotion piece enum, finite bounded clock values, valid `Color`/`RoomRole`/`TimeControl`) in both `peerTransport.ts` and `useChessGame.ts`.
-    - `useChessGame.ts` enforces role and lifecycle preconditions (`hello` host-only pre-match; `match-init` guest-only pre-match; `rematch-accept` guest-only post-match after local rematch request; `resign` and `draw-offer` restricted to opponent color; `draw-response` requires pending local `drawOfferSent`; `move` requires opponent's turn and never overwrites the local player's clock; `timeout` requires enabled clock, active flagged side, and remaining local time within tolerance).
+    - `isRoomMessage` performs per-message-type runtime schema validation (`chess.js` `validateFen`, algebraic squares, promotion piece enum, finite bounded clock values, valid `Color`/`RoomRole`/`TimeControl`) in both `peerTransport.ts` and `usePrivateRoom.ts`.
+    - `usePrivateRoom.ts` and `useChessClock.ts` enforce role and lifecycle preconditions (`hello` host-only pre-match; `match-init` guest-only pre-match; `rematch-accept` guest-only post-match after local rematch request; `resign` and `draw-offer` restricted to opponent color; `draw-response` requires pending local `drawOfferSent`; `move` requires opponent's turn and never overwrites the local player's clock; `timeout` requires enabled clock, active flagged side, and remaining local time within tolerance).
 - **Local Match History (`frontend/src/chess/matchHistory.ts`)**:
   - Storage key: `open-chess:match-history` (JSON array of `SavedMatch`, capped at 100 entries), synchronized with `/api/matches` when signed in and used as standalone storage when guest or offline.
 
-## Implemented Client-Side Contracts (Issue #22)
+## Implemented Client-Side Contracts (Issue #22 & #31)
 - **Curated Puzzle & Training Dataset (`frontend/src/chess/puzzles/puzzlesData.ts`)**:
   - Client-side static dataset of 27 categorized exercises across `beginner`, `intermediate`, and `advanced` levels, attributed to the Lichess Open Chess Puzzle Database (CC0 1.0) and public-domain classical studies.
-- **Local Puzzle Progress (`frontend/src/chess/puzzles/puzzleEngine.ts`)**:
+- **Local-Only Puzzle Progress (`frontend/src/chess/puzzles/puzzleEngine.ts`)**:
   - Storage key: `open-chess:puzzle-progress` (`Record<puzzleId, { solvedAt, attempts, usedHint }>`).
+  - **Account Parity Decision (Explicitly Local-Only)**: Puzzle progress is intentionally **not** synchronized to MongoDB. Puzzles are a static client-side training dataset whose completion markers are independent of competitive match history and rated `PlayerStats`. Keeping `open-chess:puzzle-progress` local-only ensures instant offline practice without adding backend endpoints or conflict-resolution complexity, and signing out preserves device-local training progress.

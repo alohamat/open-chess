@@ -1,19 +1,16 @@
-import { Chess, type Color, type Move, type Square } from "chess.js";
+import type { Color } from "chess.js";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useInRouterContext } from "react-router-dom";
 import { useSound } from "../audio/soundContext";
-import { resolveMoveSound } from "../audio/soundEvents";
-import { boardSnapshotAtFen } from "../chess/boardSnapshot";
 import { readAutoFlip2P } from "../chess/boardSettings";
 import { useBoardClock, useBoardContext, type BoardContextValue } from "../chess/boardContext";
 import { BoardProvider } from "../chess/BoardProvider";
-import { buildMatchPgn, downloadPgnFile } from "../chess/pgn";
+import { buildMatchPgn } from "../chess/pgn";
 import { COLOR_NAME } from "../chess/pieces";
+import { useReviewBoardController } from "../chess/review/useReviewBoardController";
 import {
   type BotStatus,
   type GameStatus,
-  type PendingPromotion,
-  type PromotionPiece,
   type UseChessGameOptions,
 } from "../chess/useChessGame";
 import Board from "../components/Board";
@@ -107,8 +104,6 @@ function BoardPageContent({ boardCtx }: { boardCtx: BoardContextValue }) {
       : chess.flipped;
 
   const [confirmingResign, setConfirmingResign] = useState(false);
-  const [pgnNotice, setPgnNotice] = useState(false);
-  const [reviewPending, setReviewPending] = useState<PendingPromotion | null>(null);
   const disarmKey = `${chess.matchStarted}:${history.length}:${chess.setupOpen}:${status.kind}`;
   const [seenDisarmKey, setSeenDisarmKey] = useState(disarmKey);
   if (seenDisarmKey !== disarmKey) {
@@ -133,13 +128,15 @@ function BoardPageContent({ boardCtx }: { boardCtx: BoardContextValue }) {
     };
   }, [confirmingResign]);
 
-  useEffect(() => {
-    if (!pgnNotice) return;
-    const timer = window.setTimeout(() => setPgnNotice(false), 2500);
-    return () => window.clearTimeout(timer);
-  }, [pgnNotice]);
-
-
+  const reviewCtrl = useReviewBoardController({
+    review,
+    history,
+    fens,
+    mode: chess.config.mode,
+    playerColor: chess.playerColor,
+    playSound,
+    escapeToExit: true,
+  });
 
   const handleExportPgn = useCallback(() => {
     if (history.length === 0) return;
@@ -150,94 +147,8 @@ function BoardPageContent({ boardCtx }: { boardCtx: BoardContextValue }) {
       config: chess.config,
       playerColor: chess.playerColor,
     });
-    downloadPgnFile(pgn);
-    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(pgn).catch(() => {});
-    }
-    setPgnNotice(true);
-  }, [chess.config, chess.playerColor, fens, history, status]);
-
-  const playPlyMoveSound = useCallback(
-    (ply: number) => {
-      if (ply < 1) return;
-      const move = history[ply - 1];
-      const afterFen = fens[ply];
-      if (!move || !afterFen) return;
-      const afterChess = new Chess(afterFen);
-      playSound(
-        resolveMoveSound({
-          move,
-          inCheck: afterChess.inCheck(),
-          gameOver: afterChess.isGameOver(),
-          mode: chess.config.mode,
-          playerColor: chess.playerColor,
-        }),
-      );
-    },
-    [chess.config.mode, chess.playerColor, fens, history, playSound],
-  );
-
-  const {
-    reviewOpen,
-    reviewPly,
-    reviewStatus,
-    setReviewPly,
-    exitReview,
-  } = review;
-
-  const stepReviewTo = useCallback(
-    (targetPly: number, playForwardSound: boolean) => {
-      const clamped = Math.max(0, Math.min(history.length, targetPly));
-      if (playForwardSound && clamped > reviewPly && clamped >= 1) {
-        playPlyMoveSound(clamped);
-      }
-      setReviewPly(clamped);
-    },
-    [history.length, playPlyMoveSound, reviewPly, setReviewPly],
-  );
-
-  useEffect(() => {
-    if (!reviewOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === "INPUT" ||
-          target.tagName === "TEXTAREA" ||
-          target.tagName === "SELECT")
-      ) {
-        return;
-      }
-      if (e.key === "Escape") {
-        e.preventDefault();
-        exitReview();
-        return;
-      }
-      if (reviewStatus !== "ready") return;
-      if (e.key === "ArrowLeft") {
-        e.preventDefault();
-        stepReviewTo(reviewPly - 1, false);
-      } else if (e.key === "ArrowRight") {
-        e.preventDefault();
-        stepReviewTo(reviewPly + 1, true);
-      } else if (e.key === "Home") {
-        e.preventDefault();
-        stepReviewTo(0, false);
-      } else if (e.key === "End") {
-        e.preventDefault();
-        stepReviewTo(history.length, false);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [
-    exitReview,
-    history.length,
-    reviewOpen,
-    reviewPly,
-    reviewStatus,
-    stepReviewTo,
-  ]);
+    reviewCtrl.exportPgn(pgn);
+  }, [chess.config, chess.playerColor, fens, history, reviewCtrl, status]);
 
   const over = status.kind !== "playing";
   const statusText = formatGameStatusText(status, botStatus, coachActive);
@@ -266,92 +177,13 @@ function BoardPageContent({ boardCtx }: { boardCtx: BoardContextValue }) {
     chess.openSetup();
   };
 
-  const reviewingReady = review.reviewOpen && review.reviewStatus === "ready";
-  const reviewDisplayFen = useMemo(() => {
-    if (!reviewingReady) return null;
-    if (review.inVariation && review.variationFens.length > 0) {
-      return review.variationFens[review.variationFens.length - 1];
-    }
-    return fens[review.reviewPly] ?? fens[fens.length - 1];
-  }, [fens, review.inVariation, review.reviewPly, review.variationFens, reviewingReady]);
-
-  const reviewBoardState = useMemo(() => {
-    if (!reviewDisplayFen) return null;
-    return boardSnapshotAtFen(reviewDisplayFen);
-  }, [reviewDisplayFen]);
-
-  const reviewLegalTargets = useCallback(
-    (from: Square): Move[] => {
-      if (!reviewDisplayFen) return [];
-      return new Chess(reviewDisplayFen).moves({ square: from, verbose: true });
-    },
-    [reviewDisplayFen],
-  );
-
-  const playVariationAudio = useCallback(
-    (move: Move) => {
-      const nextGame = new Chess(move.after);
-      playSound(
-        resolveMoveSound({
-          move,
-          inCheck: nextGame.inCheck(),
-          gameOver: nextGame.isGameOver(),
-          mode: chess.config.mode,
-          playerColor: chess.playerColor,
-        }),
-      );
-    },
-    [chess.config.mode, chess.playerColor, playSound],
-  );
-
-  const handleReviewMove = useCallback(
-    (from: Square, to: Square): boolean => {
-      if (!reviewDisplayFen) return false;
-      const g = new Chess(reviewDisplayFen);
-      const legal = g.moves({ square: from, verbose: true });
-      const matching = legal.filter((m) => m.to === to);
-      if (matching.length === 0) return false;
-      if (matching.some((m) => m.promotion)) {
-        setReviewPending({ from, to });
-        return true;
-      }
-      const move = review.playVariationMove(from, to);
-      if (!move) return false;
-      playVariationAudio(move);
-      return true;
-    },
-    [playVariationAudio, review, reviewDisplayFen],
-  );
-
-  const handleReviewPromote = useCallback(
-    (piece: PromotionPiece) => {
-      if (!reviewPending) return;
-      const { from, to } = reviewPending;
-      setReviewPending(null);
-      const move = review.playVariationMove(from, to, piece);
-      if (move) playVariationAudio(move);
-    },
-    [playVariationAudio, review, reviewPending],
-  );
-
+  const { reviewingReady, reviewBoardState } = reviewCtrl;
   const displayRows = reviewBoardState ? reviewBoardState.rows : chess.rows;
   const displayTurn = reviewBoardState ? reviewBoardState.turn : chess.turn;
   const displayKingInCheck = reviewBoardState
     ? reviewBoardState.kingInCheck
     : chess.kingInCheck;
-  let displayLastMove = chess.lastMove;
-  if (reviewingReady) {
-    if (review.inVariation && review.variationMoves.length > 0) {
-      displayLastMove = review.variationMoves[review.variationMoves.length - 1];
-    } else {
-      displayLastMove = review.reviewPly >= 1 ? history[review.reviewPly - 1] : null;
-    }
-  }
-
-  const currentReviewItem =
-    reviewingReady && review.reviewPly >= 1
-      ? review.plies[review.reviewPly - 1]
-      : undefined;
+  const displayLastMove = reviewingReady ? reviewCtrl.reviewLastMove : chess.lastMove;
 
   // In live Coach Mode, show the latest evaluated ply's badge cleanly without flickering
   // off the board during the brief ~250ms window when the Coach's reply is being analyzed.
@@ -369,38 +201,20 @@ function BoardPageContent({ boardCtx }: { boardCtx: BoardContextValue }) {
     return undefined;
   }, [coachActive, history, review.plies, review.reviewOpen]);
 
-  const activeBadgeSource = reviewingReady
-    ? review.inVariation
-      ? undefined
-      : currentReviewItem
-    : liveLastReviewed;
-  const badgeOverlay = activeBadgeSource
-    ? {
-        square: activeBadgeSource.to,
-        classification: activeBadgeSource.classification,
-      }
-    : null;
+  const badgeOverlay = reviewingReady
+    ? reviewCtrl.reviewBadgeOverlay
+    : liveLastReviewed
+      ? { square: liveLastReviewed.to, classification: liveLastReviewed.classification }
+      : null;
 
-  let bestMoveArrow = null;
-  if (reviewingReady && review.showBestMoveArrow) {
-    bestMoveArrow = review.inVariation
-      ? review.variationEval?.bestMove ?? null
-      : currentReviewItem?.bestMove ?? null;
-  } else if (
-    !reviewingReady &&
-    coachActive &&
-    review.coachShowBestArrow &&
-    review.latestCoachPly?.bestMove
-  ) {
-    bestMoveArrow = review.latestCoachPly.bestMove;
-  }
+  const bestMoveArrow = reviewingReady
+    ? reviewCtrl.reviewBestMoveArrow
+    : coachActive && review.coachShowBestArrow && review.latestCoachPly?.bestMove
+      ? review.latestCoachPly.bestMove
+      : null;
 
   const showEvalBar = review.reviewOpen || coachActive;
-  const activeEval = reviewingReady
-    ? review.inVariation
-      ? review.variationEval
-      : currentReviewItem?.evalAfter ?? null
-    : review.liveEval;
+  const activeEval = reviewingReady ? reviewCtrl.reviewActiveEval : review.liveEval;
 
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-4 px-3 py-4 sm:gap-6 sm:px-6 sm:py-8">
@@ -477,12 +291,14 @@ function BoardPageContent({ boardCtx }: { boardCtx: BoardContextValue }) {
               interactive={review.reviewOpen ? reviewingReady : chess.canPlayerMove}
               lastMove={displayLastMove}
               kingInCheck={displayKingInCheck}
-              pending={review.reviewOpen ? (reviewingReady ? reviewPending : null) : chess.pending}
-              legalTargets={reviewingReady ? reviewLegalTargets : chess.legalTargets}
-              onMove={reviewingReady ? handleReviewMove : chess.tryMove}
-              onPromote={reviewingReady ? handleReviewPromote : chess.confirmPromotion}
+              pending={
+                review.reviewOpen ? (reviewingReady ? reviewCtrl.reviewPending : null) : chess.pending
+              }
+              legalTargets={reviewingReady ? reviewCtrl.reviewLegalTargets : chess.legalTargets}
+              onMove={reviewingReady ? reviewCtrl.handleReviewMove : chess.tryMove}
+              onPromote={reviewingReady ? reviewCtrl.handleReviewPromote : chess.confirmPromotion}
               onCancelPromotion={
-                reviewingReady ? () => setReviewPending(null) : chess.cancelPromotion
+                reviewingReady ? reviewCtrl.clearReviewPending : chess.cancelPromotion
               }
               onIllegalMove={() => playSound("illegal")}
               badgeOverlay={badgeOverlay}
@@ -518,15 +334,9 @@ function BoardPageContent({ boardCtx }: { boardCtx: BoardContextValue }) {
               reviewPly={review.reviewPly}
               hasKeyErrors={review.keyErrorPlies.length > 0}
               showBestArrow={review.showBestMoveArrow}
-              onSelectPly={(ply) => stepReviewTo(ply, ply > review.reviewPly)}
-              onStepTo={stepReviewTo}
-              onNextError={() => {
-                const prevPly = review.reviewPly;
-                const nextPly = review.jumpToNextKeyError();
-                if (nextPly !== null && nextPly > prevPly) {
-                  playPlyMoveSound(nextPly);
-                }
-              }}
+              onSelectPly={(ply) => reviewCtrl.stepReviewTo(ply, ply > review.reviewPly)}
+              onStepTo={reviewCtrl.stepReviewTo}
+              onNextError={reviewCtrl.handleNextError}
               onToggleBestArrow={() => review.setShowBestMoveArrow((v) => !v)}
               onFlipBoard={() => chess.setFlipped((f) => !f)}
               onRetryReview={review.startReview}
@@ -730,7 +540,7 @@ function BoardPageContent({ boardCtx }: { boardCtx: BoardContextValue }) {
                       onClick={handleExportPgn}
                       className="min-h-11 rounded-sm border-2 border-line bg-paper px-3 py-1 text-xs font-semibold hover:bg-surface active:translate-y-px active:bg-surface-strong"
                     >
-                      {pgnNotice ? "PGN exportado!" : "Exportar PGN"}
+                      {reviewCtrl.pgnNotice ? "PGN exportado!" : "Exportar PGN"}
                     </button>
                   )}
                 </div>
