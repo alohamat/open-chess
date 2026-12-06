@@ -1,0 +1,92 @@
+services:
+  mongodb:
+    image: mongo:7
+    container_name: open-chess-mongodb-prod
+    restart: unless-stopped
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: "${MONGO_INITDB_ROOT_USERNAME:?Defina MONGO_INITDB_ROOT_USERNAME}"
+      MONGO_INITDB_ROOT_PASSWORD: "${MONGO_INITDB_ROOT_PASSWORD:?Defina MONGO_INITDB_ROOT_PASSWORD}"
+      MONGO_INITDB_DATABASE: "${MONGO_DB:-open_chess}"
+    volumes:
+      - open_chess_mongo_prod_data:/data/db
+    networks:
+      - open_chess_internal
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "quit(db.adminCommand('ping').ok ? 0 : 1)"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: open-chess-backend-prod
+    restart: unless-stopped
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    environment:
+      APP_ENV: "production"
+      PORT: "8080"
+      STORAGE_DRIVER: "mongo"
+      MONGO_URI: "${MONGO_URI:-mongodb://${MONGO_INITDB_ROOT_USERNAME:?Defina MONGO_INITDB_ROOT_USERNAME}:${MONGO_INITDB_ROOT_PASSWORD:?Defina MONGO_INITDB_ROOT_PASSWORD}@mongodb:27017/${MONGO_DB:-open_chess}?authSource=admin}"
+      MONGO_DB: "${MONGO_DB:-open_chess}"
+      JWT_SECRET: "${JWT_SECRET:?Defina JWT_SECRET com pelo menos 32 caracteres}"
+      JWT_TTL: "${JWT_TTL:-720h}"
+      CORS_ORIGINS: "${CORS_ORIGINS:-http://localhost}"
+      TRUST_PROXY: "${TRUST_PROXY:-true}"
+    networks:
+      - open_chess_internal
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-T", "3", "-O", "/dev/null", "http://127.0.0.1:8080/api/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_API_BASE_URL: "${VITE_API_BASE_URL:-}"
+        VITE_PEER_HOST: "${VITE_PEER_HOST:-}"
+        VITE_PEER_PORT: "${VITE_PEER_PORT:-}"
+        VITE_PEER_PATH: "${VITE_PEER_PATH:-}"
+        VITE_PEER_SECURE: "${VITE_PEER_SECURE:-}"
+    container_name: open-chess-frontend-prod
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "${FRONTEND_BIND:-0.0.0.0}:${FRONTEND_PORT:-80}:8080"
+    networks:
+      - open_chess_internal
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-T", "3", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+
+networks:
+  open_chess_internal:
+    driver: bridge
+
+volumes:
+  open_chess_mongo_prod_data:

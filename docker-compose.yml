@@ -26,7 +26,7 @@ services:
       mongodb:
         condition: service_healthy
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     environment:
       APP_ENV: "${APP_ENV:-development}"
       PORT: "8080"
@@ -36,6 +36,12 @@ services:
       JWT_TTL: "${JWT_TTL:-720h}"
       CORS_ORIGINS: "${CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}"
       TRUST_PROXY: "${TRUST_PROXY:-false}"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-T", "3", "-O", "/dev/null", "http://127.0.0.1:8080/api/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
 
 volumes:
   open_chess_mongo_data:

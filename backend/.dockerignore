@@ -1,0 +1,8 @@
+.env
+.env.*
+!.env.example
+*.exe
+open-chess-server
+bin/
+.DS_Store
+.git

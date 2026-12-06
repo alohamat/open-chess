@@ -1,7 +1,11 @@
-# Environment secrets (keep .env.example tracked)
+# Environment secrets (keep example templates tracked)
 .env
 .env.*
 !.env.example
+!.env.*.example
+
+# Node dependencies and tool caches
+node_modules/
 
 # Go build binaries
 backend/*.exe
