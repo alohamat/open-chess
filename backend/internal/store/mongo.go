@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/alohamat/open-chess/backend/internal/model"
@@ -12,6 +13,48 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
+
+type userLockEntry struct {
+	mu   sync.Mutex
+	refs int
+}
+
+// keyedMutex serializes per-user match writes and stats recomputations in-process
+// without leaking entries or blocking unrelated users. When scaling horizontally
+// across multiple backend instances, MongoDB must run as a replica set and
+// multi-document mutations + stats updates can be wrapped in a session transaction.
+type keyedMutex struct {
+	mu    sync.Mutex
+	locks map[string]*userLockEntry
+}
+
+func newKeyedMutex() *keyedMutex {
+	return &keyedMutex{
+		locks: make(map[string]*userLockEntry),
+	}
+}
+
+func (k *keyedMutex) lock(key string) func() {
+	k.mu.Lock()
+	entry, ok := k.locks[key]
+	if !ok {
+		entry = &userLockEntry{}
+		k.locks[key] = entry
+	}
+	entry.refs++
+	k.mu.Unlock()
+
+	entry.mu.Lock()
+	return func() {
+		entry.mu.Unlock()
+		k.mu.Lock()
+		entry.refs--
+		if entry.refs == 0 {
+			delete(k.locks, key)
+		}
+		k.mu.Unlock()
+	}
+}
 
 type mongoUserDoc struct {
 	ID            bson.ObjectID     `bson:"_id,omitempty"`
@@ -73,11 +116,37 @@ func (d mongoMatchDoc) toModel() model.Match {
 	}
 }
 
+type mongoRefreshTokenDoc struct {
+	ID             bson.ObjectID `bson:"_id,omitempty"`
+	UserID         bson.ObjectID `bson:"userId"`
+	TokenHash      string        `bson:"tokenHash"`
+	FamilyID       string        `bson:"familyId"`
+	ExpiresAt      time.Time     `bson:"expiresAt"`
+	RevokedAt      *time.Time    `bson:"revokedAt"`
+	ReplacedByHash string        `bson:"replacedByHash,omitempty"`
+	CreatedAt      time.Time     `bson:"createdAt"`
+}
+
+func (d mongoRefreshTokenDoc) toModel() model.RefreshToken {
+	return model.RefreshToken{
+		ID:             d.ID.Hex(),
+		UserID:         d.UserID.Hex(),
+		TokenHash:      d.TokenHash,
+		FamilyID:       d.FamilyID,
+		ExpiresAt:      d.ExpiresAt,
+		RevokedAt:      d.RevokedAt,
+		ReplacedByHash: d.ReplacedByHash,
+		CreatedAt:      d.CreatedAt,
+	}
+}
+
 type MongoStore struct {
-	client  *mongo.Client
-	db      *mongo.Database
-	users   *mongo.Collection
-	matches *mongo.Collection
+	client        *mongo.Client
+	db            *mongo.Database
+	users         *mongo.Collection
+	matches       *mongo.Collection
+	refreshTokens *mongo.Collection
+	userLocks     *keyedMutex
 }
 
 func NewMongoStore(ctx context.Context, uri, dbName string) (*MongoStore, error) {
@@ -92,10 +161,12 @@ func NewMongoStore(ctx context.Context, uri, dbName string) (*MongoStore, error)
 
 	db := client.Database(dbName)
 	s := &MongoStore{
-		client:  client,
-		db:      db,
-		users:   db.Collection("users"),
-		matches: db.Collection("matches"),
+		client:        client,
+		db:            db,
+		users:         db.Collection("users"),
+		matches:       db.Collection("matches"),
+		refreshTokens: db.Collection("refresh_tokens"),
+		userLocks:     newKeyedMutex(),
 	}
 	if err := s.ensureIndexes(ctx); err != nil {
 		_ = client.Disconnect(ctx)
@@ -119,10 +190,34 @@ func (s *MongoStore) ensureIndexes(ctx context.Context) error {
 			Options: options.Index().SetUnique(true),
 		},
 		{
-			Keys: bson.D{{Key: "userId", Value: 1}, {Key: "playedAt", Value: -1}},
+			Keys: bson.D{{Key: "userId", Value: 1}, {Key: "playedAt", Value: -1}, {Key: "clientMatchId", Value: -1}},
+		},
+	})
+	if err != nil {
+		return err
+	}
+
+	_, err = s.refreshTokens.Indexes().CreateMany(ctx, []mongo.IndexModel{
+		{
+			Keys:    bson.D{{Key: "tokenHash", Value: 1}},
+			Options: options.Index().SetUnique(true),
+		},
+		{
+			Keys: bson.D{{Key: "userId", Value: 1}},
+		},
+		{
+			Keys: bson.D{{Key: "familyId", Value: 1}},
+		},
+		{
+			Keys:    bson.D{{Key: "expiresAt", Value: 1}},
+			Options: options.Index().SetExpireAfterSeconds(0),
 		},
 	})
 	return err
+}
+
+func (s *MongoStore) Ping(ctx context.Context) error {
+	return s.client.Ping(ctx, nil)
 }
 
 func (s *MongoStore) Close(ctx context.Context) error {
@@ -185,26 +280,235 @@ func (s *MongoStore) GetUserByID(ctx context.Context, userID string) (model.User
 	return doc.toModel(), nil
 }
 
-func (s *MongoStore) fetchMatches(ctx context.Context, oid bson.ObjectID, limit int) ([]model.Match, error) {
-	opts := options.Find().SetSort(bson.D{{Key: "playedAt", Value: -1}, {Key: "_id", Value: -1}})
-	if limit > 0 {
-		opts.SetLimit(int64(limit))
-	}
-	cur, err := s.matches.Find(ctx, bson.M{"userId": oid}, opts)
+func (s *MongoStore) UpdateUserPassword(ctx context.Context, userID, newPasswordHash string) error {
+	oid, err := bson.ObjectIDFromHex(userID)
 	if err != nil {
-		return nil, err
+		return ErrNotFound
+	}
+	unlock := s.userLocks.lock(oid.Hex())
+	defer unlock()
+
+	res, err := s.users.UpdateOne(
+		ctx,
+		bson.M{"_id": oid},
+		bson.M{"$set": bson.M{"passwordHash": newPasswordHash, "updatedAt": time.Now().UTC()}},
+	)
+	if err != nil {
+		return err
+	}
+	if res.MatchedCount == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *MongoStore) DeleteUser(ctx context.Context, userID string) error {
+	oid, err := bson.ObjectIDFromHex(userID)
+	if err != nil {
+		return ErrNotFound
+	}
+	unlock := s.userLocks.lock(oid.Hex())
+	defer unlock()
+
+	res, err := s.users.DeleteOne(ctx, bson.M{"_id": oid})
+	if err != nil {
+		return err
+	}
+	if res.DeletedCount == 0 {
+		return ErrNotFound
+	}
+	if _, err := s.matches.DeleteMany(ctx, bson.M{"userId": oid}); err != nil {
+		return err
+	}
+	if _, err := s.refreshTokens.DeleteMany(ctx, bson.M{"userId": oid}); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (s *MongoStore) CreateRefreshToken(ctx context.Context, token model.RefreshToken) error {
+	oid, err := bson.ObjectIDFromHex(token.UserID)
+	if err != nil {
+		return ErrNotFound
+	}
+	if err := s.ensureUserExists(ctx, oid); err != nil {
+		return err
+	}
+	createdAt := token.CreatedAt
+	if createdAt.IsZero() {
+		createdAt = time.Now().UTC()
+	}
+	doc := mongoRefreshTokenDoc{
+		ID:        bson.NewObjectID(),
+		UserID:    oid,
+		TokenHash: token.TokenHash,
+		FamilyID:  token.FamilyID,
+		ExpiresAt: token.ExpiresAt.UTC(),
+		RevokedAt: nil,
+		CreatedAt: createdAt.UTC(),
+	}
+	_, err = s.refreshTokens.InsertOne(ctx, doc)
+	return err
+}
+
+func (s *MongoStore) revokeFamily(ctx context.Context, familyID string, now time.Time) error {
+	if familyID == "" {
+		return nil
+	}
+	ts := now.UTC()
+	_, err := s.refreshTokens.UpdateMany(
+		ctx,
+		bson.M{"familyId": familyID, "revokedAt": nil},
+		bson.M{"$set": bson.M{"revokedAt": ts}},
+	)
+	return err
+}
+
+func (s *MongoStore) RotateRefreshToken(ctx context.Context, oldTokenHash string, newToken model.RefreshToken, now time.Time) (model.RefreshToken, error) {
+	ts := now.UTC()
+
+	var existing mongoRefreshTokenDoc
+	err := s.refreshTokens.FindOne(ctx, bson.M{"tokenHash": oldTokenHash}).Decode(&existing)
+	if err != nil {
+		if errors.Is(err, mongo.ErrNoDocuments) {
+			return model.RefreshToken{}, ErrInvalidRefreshToken
+		}
+		return model.RefreshToken{}, err
+	}
+	if existing.RevokedAt != nil {
+		_ = s.revokeFamily(ctx, existing.FamilyID, ts)
+		return model.RefreshToken{}, ErrInvalidRefreshToken
+	}
+	if !existing.ExpiresAt.After(ts) {
+		return model.RefreshToken{}, ErrInvalidRefreshToken
+	}
+
+	var rotated mongoRefreshTokenDoc
+	err = s.refreshTokens.FindOneAndUpdate(
+		ctx,
+		bson.M{
+			"_id":       existing.ID,
+			"revokedAt": nil,
+			"expiresAt": bson.M{"$gt": ts},
+		},
+		bson.M{
+			"$set": bson.M{
+				"revokedAt":      ts,
+				"replacedByHash": newToken.TokenHash,
+			},
+		},
+	).Decode(&rotated)
+	if err != nil {
+		if errors.Is(err, mongo.ErrNoDocuments) {
+			_ = s.revokeFamily(ctx, existing.FamilyID, ts)
+			return model.RefreshToken{}, ErrInvalidRefreshToken
+		}
+		return model.RefreshToken{}, err
+	}
+
+	if err := s.ensureUserExists(ctx, existing.UserID); err != nil {
+		_ = s.revokeFamily(ctx, existing.FamilyID, ts)
+		if errors.Is(err, ErrNotFound) {
+			return model.RefreshToken{}, ErrInvalidRefreshToken
+		}
+		return model.RefreshToken{}, err
+	}
+
+	createdAt := newToken.CreatedAt
+	if createdAt.IsZero() {
+		createdAt = ts
+	}
+	nextDoc := mongoRefreshTokenDoc{
+		ID:        bson.NewObjectID(),
+		UserID:    existing.UserID,
+		TokenHash: newToken.TokenHash,
+		FamilyID:  existing.FamilyID,
+		ExpiresAt: newToken.ExpiresAt.UTC(),
+		RevokedAt: nil,
+		CreatedAt: createdAt.UTC(),
+	}
+	if _, err := s.refreshTokens.InsertOne(ctx, nextDoc); err != nil {
+		return model.RefreshToken{}, err
+	}
+	return nextDoc.toModel(), nil
+}
+
+func (s *MongoStore) RevokeRefreshToken(ctx context.Context, tokenHash string, now time.Time) error {
+	ts := now.UTC()
+	_, err := s.refreshTokens.UpdateOne(
+		ctx,
+		bson.M{"tokenHash": tokenHash, "revokedAt": nil},
+		bson.M{"$set": bson.M{"revokedAt": ts}},
+	)
+	return err
+}
+
+func (s *MongoStore) RevokeAllUserRefreshTokens(ctx context.Context, userID string, now time.Time) error {
+	oid, err := bson.ObjectIDFromHex(userID)
+	if err != nil {
+		return nil
+	}
+	ts := now.UTC()
+	_, err = s.refreshTokens.UpdateMany(
+		ctx,
+		bson.M{"userId": oid, "revokedAt": nil},
+		bson.M{"$set": bson.M{"revokedAt": ts}},
+	)
+	return err
+}
+
+func buildMatchesPaginationFilter(oid bson.ObjectID, before *model.MatchCursor) bson.M {
+	filter := bson.M{"userId": oid}
+	if before == nil {
+		return filter
+	}
+	if before.ID != "" {
+		filter["$or"] = bson.A{
+			bson.M{"playedAt": bson.M{"$lt": before.PlayedAt}},
+			bson.M{
+				"playedAt":      before.PlayedAt,
+				"clientMatchId": bson.M{"$lt": before.ID},
+			},
+		}
+	} else {
+		filter["playedAt"] = bson.M{"$lt": before.PlayedAt}
+	}
+	return filter
+}
+
+func (s *MongoStore) fetchMatchesPage(ctx context.Context, oid bson.ObjectID, limit int, before *model.MatchCursor) ([]model.Match, string, bool, error) {
+	opts := options.Find().SetSort(bson.D{{Key: "playedAt", Value: -1}, {Key: "clientMatchId", Value: -1}})
+	if limit > 0 {
+		opts.SetLimit(int64(limit + 1))
+	}
+	cur, err := s.matches.Find(ctx, buildMatchesPaginationFilter(oid, before), opts)
+	if err != nil {
+		return nil, "", false, err
 	}
 	defer cur.Close(ctx)
 
 	var docs []mongoMatchDoc
 	if err := cur.All(ctx, &docs); err != nil {
-		return nil, err
+		return nil, "", false, err
 	}
+
+	hasMore := false
+	if limit > 0 && len(docs) > limit {
+		hasMore = true
+		docs = docs[:limit]
+	}
+
 	out := make([]model.Match, 0, len(docs))
 	for _, d := range docs {
 		out = append(out, d.toModel())
 	}
-	return out, nil
+
+	nextCursor := ""
+	if hasMore && len(out) > 0 {
+		last := out[len(out)-1]
+		nextCursor = model.EncodeMatchCursor(last.PlayedAt, last.ID)
+	}
+	return out, nextCursor, hasMore, nil
 }
 
 type mongoStatsAggDoc struct {
@@ -330,17 +634,22 @@ func (s *MongoStore) recomputeAndPersistStats(ctx context.Context, oid bson.Obje
 	return computed, nil
 }
 
-func (s *MongoStore) ListMatches(ctx context.Context, userID string, limit int) ([]model.Match, model.PlayerStats, error) {
+func (s *MongoStore) ListMatches(ctx context.Context, userID string, limit int, before *model.MatchCursor) (MatchPage, error) {
 	u, err := s.GetUserByID(ctx, userID)
 	if err != nil {
-		return nil, model.PlayerStats{}, err
+		return MatchPage{}, err
 	}
 	oid, _ := bson.ObjectIDFromHex(userID)
-	list, err := s.fetchMatches(ctx, oid, limit)
+	list, nextCursor, hasMore, err := s.fetchMatchesPage(ctx, oid, limit, before)
 	if err != nil {
-		return nil, model.PlayerStats{}, err
+		return MatchPage{}, err
 	}
-	return list, u.Stats, nil
+	return MatchPage{
+		Matches:    list,
+		Stats:      u.Stats,
+		NextCursor: nextCursor,
+		HasMore:    hasMore,
+	}, nil
 }
 
 func buildMatchUpsertUpdate(oid bson.ObjectID, m model.Match, now time.Time) bson.M {
@@ -415,6 +724,9 @@ func (s *MongoStore) UpsertMatch(ctx context.Context, match model.Match) (model.
 	if err != nil {
 		return model.Match{}, model.PlayerStats{}, ErrNotFound
 	}
+	unlock := s.userLocks.lock(oid.Hex())
+	defer unlock()
+
 	if err := s.ensureUserExists(ctx, oid); err != nil {
 		return model.Match{}, model.PlayerStats{}, err
 	}
@@ -426,26 +738,37 @@ func (s *MongoStore) UpsertMatch(ctx context.Context, match model.Match) (model.
 	return saved, st, err
 }
 
-func (s *MongoStore) SyncMatches(ctx context.Context, userID string, matches []model.Match) ([]model.Match, model.PlayerStats, error) {
+func (s *MongoStore) SyncMatches(ctx context.Context, userID string, matches []model.Match) (MatchPage, error) {
 	oid, err := bson.ObjectIDFromHex(userID)
 	if err != nil {
-		return nil, model.PlayerStats{}, ErrNotFound
+		return MatchPage{}, ErrNotFound
 	}
+	unlock := s.userLocks.lock(oid.Hex())
+	defer unlock()
+
 	if err := s.ensureUserExists(ctx, oid); err != nil {
-		return nil, model.PlayerStats{}, err
+		return MatchPage{}, err
 	}
 	if len(matches) > 0 {
 		models := buildSyncWriteModels(oid, matches, time.Now().UTC())
 		if _, err := s.matches.BulkWrite(ctx, models); err != nil {
-			return nil, model.PlayerStats{}, err
+			return MatchPage{}, err
 		}
 	}
 	st, err := s.recomputeAndPersistStats(ctx, oid)
 	if err != nil {
-		return nil, model.PlayerStats{}, err
+		return MatchPage{}, err
 	}
-	list, err := s.fetchMatches(ctx, oid, 100)
-	return list, st, err
+	list, nextCursor, hasMore, err := s.fetchMatchesPage(ctx, oid, 100, nil)
+	if err != nil {
+		return MatchPage{}, err
+	}
+	return MatchPage{
+		Matches:    list,
+		Stats:      st,
+		NextCursor: nextCursor,
+		HasMore:    hasMore,
+	}, nil
 }
 
 func (s *MongoStore) UpdateMatchAccuracy(ctx context.Context, userID, matchID string, accuracy model.MatchAccuracy) (model.Match, model.PlayerStats, error) {
@@ -453,6 +776,9 @@ func (s *MongoStore) UpdateMatchAccuracy(ctx context.Context, userID, matchID st
 	if err != nil {
 		return model.Match{}, model.PlayerStats{}, ErrNotFound
 	}
+	unlock := s.userLocks.lock(oid.Hex())
+	defer unlock()
+
 	var updated mongoMatchDoc
 	err = s.matches.FindOneAndUpdate(
 		ctx,
@@ -475,6 +801,9 @@ func (s *MongoStore) DeleteMatch(ctx context.Context, userID, matchID string) (m
 	if err != nil {
 		return model.PlayerStats{}, ErrNotFound
 	}
+	unlock := s.userLocks.lock(oid.Hex())
+	defer unlock()
+
 	res, err := s.matches.DeleteOne(ctx, bson.M{"userId": oid, "clientMatchId": matchID})
 	if err != nil {
 		return model.PlayerStats{}, err
@@ -490,6 +819,9 @@ func (s *MongoStore) ClearMatches(ctx context.Context, userID string) (model.Pla
 	if err != nil {
 		return model.PlayerStats{}, ErrNotFound
 	}
+	unlock := s.userLocks.lock(oid.Hex())
+	defer unlock()
+
 	if err := s.ensureUserExists(ctx, oid); err != nil {
 		return model.PlayerStats{}, err
 	}

@@ -14,19 +14,24 @@ const (
 	DefaultDevJWTSecret          = "open-chess-dev-secret-change-in-production"
 	examplePlaceholderJWTSecret  = "troque-este-segredo-em-producao"
 	MinProductionJWTSecretLength = 32
-	defaultJWTTTL                = 30 * 24 * time.Hour
+	defaultJWTTTL                = 15 * time.Minute
+	defaultRefreshTTL            = 30 * 24 * time.Hour
+	defaultTrustedProxyHops      = 1
 )
 
 type Config struct {
-	AppEnv        string
-	Port          string
-	StorageDriver string
-	MongoURI      string
-	MongoDB       string
-	JWTSecret     string
-	JWTTTL        time.Duration
-	CORSOrigins   []string
-	TrustProxy    bool
+	AppEnv           string
+	Port             string
+	StorageDriver    string
+	MongoURI         string
+	MongoDB          string
+	JWTSecret        string
+	JWTTTL           time.Duration
+	RefreshTTL       time.Duration
+	CORSOrigins      []string
+	TrustProxy       bool
+	TrustedProxyHops int
+	CookieSecure     bool
 }
 
 func isLocalDevEnv(env string) bool {
@@ -45,6 +50,17 @@ func (c Config) IsProduction() bool {
 func (c Config) Validate() error {
 	if c.JWTTTL <= 0 {
 		return errors.New("JWT_TTL deve ser uma duração positiva")
+	}
+	if c.RefreshTTL <= 0 {
+		return errors.New("REFRESH_TTL deve ser uma duração positiva")
+	}
+	if c.TrustedProxyHops < 1 {
+		return errors.New("TRUSTED_PROXY_HOPS deve ser um inteiro maior ou igual a 1")
+	}
+	for _, origin := range c.CORSOrigins {
+		if strings.TrimSpace(origin) == "*" {
+			return errors.New("CORS_ORIGINS não pode usar wildcard '*' com autenticação baseada em cookies")
+		}
 	}
 
 	if c.IsProduction() {
@@ -105,9 +121,18 @@ func FromEnv() (Config, error) {
 	if rawTTL := strings.TrimSpace(os.Getenv("JWT_TTL")); rawTTL != "" {
 		parsedTTL, err := time.ParseDuration(rawTTL)
 		if err != nil || parsedTTL <= 0 {
-			return Config{}, fmt.Errorf("JWT_TTL inválido (%q): informe uma duração Go positiva (ex: 24h)", rawTTL)
+			return Config{}, fmt.Errorf("JWT_TTL inválido (%q): informe uma duração Go positiva (ex: 15m)", rawTTL)
 		}
 		jwtTTL = parsedTTL
+	}
+
+	refreshTTL := defaultRefreshTTL
+	if rawRefreshTTL := strings.TrimSpace(os.Getenv("REFRESH_TTL")); rawRefreshTTL != "" {
+		parsedTTL, err := time.ParseDuration(rawRefreshTTL)
+		if err != nil || parsedTTL <= 0 {
+			return Config{}, fmt.Errorf("REFRESH_TTL inválido (%q): informe uma duração Go positiva (ex: 720h)", rawRefreshTTL)
+		}
+		refreshTTL = parsedTTL
 	}
 
 	trustProxy := false
@@ -117,6 +142,24 @@ func FromEnv() (Config, error) {
 			return Config{}, fmt.Errorf("TRUST_PROXY inválido (%q): informe true ou false", rawTrustProxy)
 		}
 		trustProxy = parsedBool
+	}
+
+	trustedProxyHops := defaultTrustedProxyHops
+	if rawHops := strings.TrimSpace(os.Getenv("TRUSTED_PROXY_HOPS")); rawHops != "" {
+		parsedHops, err := strconv.Atoi(rawHops)
+		if err != nil || parsedHops < 1 {
+			return Config{}, fmt.Errorf("TRUSTED_PROXY_HOPS inválido (%q): informe um inteiro maior ou igual a 1", rawHops)
+		}
+		trustedProxyHops = parsedHops
+	}
+
+	cookieSecure := !isLocalDevEnv(appEnv)
+	if rawCookieSecure := strings.TrimSpace(os.Getenv("COOKIE_SECURE")); rawCookieSecure != "" {
+		parsedBool, err := strconv.ParseBool(rawCookieSecure)
+		if err != nil {
+			return Config{}, fmt.Errorf("COOKIE_SECURE inválido (%q): informe true ou false", rawCookieSecure)
+		}
+		cookieSecure = parsedBool
 	}
 
 	corsRaw := strings.TrimSpace(os.Getenv("CORS_ORIGINS"))
@@ -132,15 +175,18 @@ func FromEnv() (Config, error) {
 	}
 
 	cfg := Config{
-		AppEnv:        appEnv,
-		Port:          port,
-		StorageDriver: storageDriver,
-		MongoURI:      mongoURI,
-		MongoDB:       mongoDB,
-		JWTSecret:     jwtSecret,
-		JWTTTL:        jwtTTL,
-		CORSOrigins:   origins,
-		TrustProxy:    trustProxy,
+		AppEnv:           appEnv,
+		Port:             port,
+		StorageDriver:    storageDriver,
+		MongoURI:         mongoURI,
+		MongoDB:          mongoDB,
+		JWTSecret:        jwtSecret,
+		JWTTTL:           jwtTTL,
+		RefreshTTL:       refreshTTL,
+		CORSOrigins:      origins,
+		TrustProxy:       trustProxy,
+		TrustedProxyHops: trustedProxyHops,
+		CookieSecure:     cookieSecure,
 	}
 
 	if err := cfg.Validate(); err != nil {

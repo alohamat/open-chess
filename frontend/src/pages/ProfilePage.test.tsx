@@ -148,6 +148,12 @@ describe("ProfilePage & Match History (#21)", () => {
           { status: 200, headers: { "Content-Type": "application/json" } },
         );
       }
+      if (url.endsWith("/api/auth/logout") && init?.method === "POST") {
+        return new Response(JSON.stringify({ status: "ok" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
       throw new Error(`Unexpected request: ${url}`);
     });
 
@@ -288,5 +294,191 @@ describe("ProfilePage & Match History (#21)", () => {
       expect(screen.getByRole("alert")).toHaveTextContent("Lote de partidas inválido.");
     });
     expect(screen.queryByText(/Modo offline/i)).not.toBeInTheDocument();
+  });
+
+  it("changes password, deletes account, and paginates beyond 100 matches from ProfilePage (#38)", async () => {
+    const user = userEvent.setup();
+    const totalStats = {
+      totalGames: 102,
+      ratedGames: 102,
+      wins: 102,
+      draws: 0,
+      losses: 0,
+      winRate: 100,
+      averageAccuracy: null,
+      reviewedGames: 0,
+    };
+
+    const makeMatch = (idx: number) => ({
+      id: `match-${idx}`,
+      playedAt: "2026-12-01T14:30:00.000Z",
+      mode: "bot" as const,
+      opponentLabel: "Stockfish",
+      playerColor: "w" as const,
+      whiteName: `Jogador${idx}`,
+      blackName: "Stockfish",
+      result: "1-0" as const,
+      resultReason: "Xeque-mate",
+      timeControl: "5+0",
+      movesCount: 14,
+      pgn: "1. e4 e5 1-0",
+    });
+
+    const firstPage = Array.from({ length: 100 }, (_, i) => makeMatch(i));
+    const secondPage = [makeMatch(100), makeMatch(101)];
+
+    window.localStorage.setItem(
+      "open-chess:auth-session",
+      JSON.stringify({
+        token: "jwt-lifecycle",
+        user: {
+          id: "u-life",
+          username: "Euwe",
+          createdAt: "2026-12-04T10:00:00Z",
+          stats: totalStats,
+        },
+      }),
+    );
+
+    let passwordChanged = false;
+    let accountDeleted = false;
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+
+      if (url.endsWith("/api/matches/sync") && method === "POST") {
+        return new Response(
+          JSON.stringify({
+            matches: firstPage,
+            stats: totalStats,
+            nextCursor: "cur-2",
+            hasMore: true,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      if (url.includes("/api/matches?") && method === "GET") {
+        return new Response(
+          JSON.stringify({
+            matches: secondPage,
+            stats: totalStats,
+            nextCursor: null,
+            hasMore: false,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      if (url.endsWith("/api/me/password") && method === "PATCH") {
+        const body = JSON.parse(String(init?.body)) as {
+          currentPassword: string;
+          newPassword: string;
+        };
+        if (body.currentPassword !== "oldPass123") {
+          return new Response(JSON.stringify({ error: "Senha atual incorreta." }), {
+            status: 403,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        passwordChanged = true;
+        return new Response(JSON.stringify({ status: "ok" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+
+      if (url.endsWith("/api/auth/login") && method === "POST") {
+        return new Response(
+          JSON.stringify({
+            token: "jwt-relogin",
+            user: {
+              id: "u-life",
+              username: "Euwe",
+              createdAt: "2026-12-04T10:00:00Z",
+              stats: totalStats,
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      if (url.endsWith("/api/me") && method === "DELETE") {
+        accountDeleted = true;
+        return new Response(JSON.stringify({ status: "ok" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+
+      throw new Error(`Unexpected request: ${method} ${url}`);
+    });
+
+    const api = createApiClient({ baseUrl: "http://localhost:8080", fetchFn: fetchMock });
+
+    render(
+      <MemoryRouter initialEntries={["/profile"]}>
+        <AuthProvider apiClient={api}>
+          <Routes>
+            <Route path="/profile" element={<ProfilePage />} />
+          </Routes>
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Exibindo 100 de 102 partidas")).toBeInTheDocument();
+    });
+
+    // Load page 2 beyond 100 matches
+    await user.click(screen.getByRole("button", { name: /Carregar mais partidas/i }));
+    await waitFor(() => {
+      expect(screen.getByText("102 partidas salvas")).toBeInTheDocument();
+      expect(screen.getByText("Jogador101 vs Stockfish")).toBeInTheDocument();
+    });
+    expect(screen.queryByRole("button", { name: /Carregar mais partidas/i })).not.toBeInTheDocument();
+
+    // Change password: wrong password stays signed in and shows error
+    await user.click(screen.getByRole("button", { name: /Alterar senha/i }));
+    await user.type(screen.getByLabelText(/^Senha atual$/i), "wrongPass");
+    await user.type(screen.getByLabelText(/^Nova senha$/i), "newPass123");
+    await user.type(screen.getByLabelText(/Confirmar nova senha/i), "newPass123");
+    await user.click(screen.getByRole("button", { name: /Salvar nova senha/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent("Senha atual incorreta.");
+    });
+    expect(screen.getByText("@Euwe")).toBeInTheDocument();
+
+    // Change password with correct current password succeeds and signs out with notice
+    await user.clear(screen.getByLabelText(/^Senha atual$/i));
+    await user.type(screen.getByLabelText(/^Senha atual$/i), "oldPass123");
+    await user.click(screen.getByRole("button", { name: /Salvar nova senha/i }));
+
+    await waitFor(() => {
+      expect(passwordChanged).toBe(true);
+      expect(screen.queryByText("@Euwe")).not.toBeInTheDocument();
+      expect(screen.getByText(/Senha alterada com sucesso/i)).toBeInTheDocument();
+    });
+
+    // Sign back in and delete account permanently
+    await user.type(screen.getByLabelText(/Nome de usuário/i), "Euwe");
+    await user.type(screen.getByLabelText(/^Senha$/i), "newPass123");
+    await user.click(screen.getByRole("button", { name: /Entrar na conta/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText("@Euwe")).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole("button", { name: /^Excluir conta$/i }));
+    await user.type(screen.getByLabelText(/Confirme com sua senha atual/i), "newPass123");
+    await user.click(screen.getByRole("button", { name: /Confirmar exclusão da conta/i }));
+
+    await waitFor(() => {
+      expect(accountDeleted).toBe(true);
+      expect(screen.queryByText("@Euwe")).not.toBeInTheDocument();
+      expect(screen.getByText(/Sua conta foi excluída permanentemente/i)).toBeInTheDocument();
+    });
   });
 });

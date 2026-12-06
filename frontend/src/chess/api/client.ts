@@ -3,7 +3,7 @@ import type {
   SavedMatch,
   SavedMatchAccuracy,
 } from "../matchHistory";
-import type { AuthSession, AuthUser } from "./types";
+import type { AuthSession, AuthUser, MatchPageResponse } from "./types";
 
 export class ApiHttpError extends Error {
   readonly status: number;
@@ -15,19 +15,30 @@ export class ApiHttpError extends Error {
   }
 }
 
+export interface ListMatchesOptions {
+  limit?: number;
+  cursor?: string;
+  before?: string;
+}
+
 export interface ApiClient {
   register(username: string, password: string): Promise<AuthSession>;
   login(username: string, password: string): Promise<AuthSession>;
+  refresh(): Promise<AuthSession>;
+  logout(): Promise<{ status: string }>;
   getMe(token: string): Promise<{ user: AuthUser }>;
-  listMatches(token: string): Promise<{ matches: SavedMatch[]; stats: PlayerStats }>;
+  changePassword(
+    token: string,
+    currentPassword: string,
+    newPassword: string,
+  ): Promise<{ status: string }>;
+  deleteAccount(token: string, password: string): Promise<{ status: string }>;
+  listMatches(token: string, options?: ListMatchesOptions): Promise<MatchPageResponse>;
   createMatch(
     token: string,
     match: SavedMatch,
   ): Promise<{ match: SavedMatch; stats: PlayerStats }>;
-  syncMatches(
-    token: string,
-    matches: SavedMatch[],
-  ): Promise<{ matches: SavedMatch[]; stats: PlayerStats }>;
+  syncMatches(token: string, matches: SavedMatch[]): Promise<MatchPageResponse>;
   updateMatchAccuracy(
     token: string,
     matchId: string,
@@ -107,7 +118,9 @@ export function createApiClient(options?: CreateApiClientOptions): ApiClient {
       ? import.meta.env.VITE_API_BASE_URL
       : "");
   const baseUrl = rawBase.replace(/\/+$/, "");
-  const fetchImpl = options?.fetchFn ?? ((input: RequestInfo | URL, init?: RequestInit) => fetch(input, init));
+  const fetchImpl =
+    options?.fetchFn ??
+    ((input: RequestInfo | URL, init?: RequestInit) => fetch(input, init));
   const timeoutMs = options?.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
 
   async function request<T>(
@@ -127,6 +140,7 @@ export function createApiClient(options?: CreateApiClientOptions): ApiClient {
     let res: Response;
     try {
       res = await fetchImpl(`${baseUrl}${path}`, {
+        credentials: "include",
         ...fetchInit,
         signal,
         headers: {
@@ -175,14 +189,49 @@ export function createApiClient(options?: CreateApiClientOptions): ApiClient {
         body: JSON.stringify({ username, password }),
       });
     },
+    refresh() {
+      return request<AuthSession>("/api/auth/refresh", {
+        method: "POST",
+      });
+    },
+    logout() {
+      return request<{ status: string }>("/api/auth/logout", {
+        method: "POST",
+      });
+    },
     getMe(token) {
       return request<{ user: AuthUser }>("/api/me", {
         method: "GET",
         token,
       });
     },
-    listMatches(token) {
-      return request<{ matches: SavedMatch[]; stats: PlayerStats }>("/api/matches", {
+    changePassword(token, currentPassword, newPassword) {
+      return request<{ status: string }>("/api/me/password", {
+        method: "PATCH",
+        token,
+        body: JSON.stringify({ currentPassword, newPassword }),
+      });
+    },
+    deleteAccount(token, password) {
+      return request<{ status: string }>("/api/me", {
+        method: "DELETE",
+        token,
+        body: JSON.stringify({ password }),
+      });
+    },
+    listMatches(token, listOptions) {
+      const params = new URLSearchParams();
+      if (listOptions?.limit !== undefined) {
+        params.set("limit", String(listOptions.limit));
+      }
+      if (listOptions?.cursor) {
+        params.set("cursor", listOptions.cursor);
+      } else if (listOptions?.before) {
+        params.set("before", listOptions.before);
+      }
+      const query = params.toString();
+      const path = query ? `/api/matches?${query}` : "/api/matches";
+      return request<MatchPageResponse>(path, {
         method: "GET",
         token,
       });
@@ -195,14 +244,11 @@ export function createApiClient(options?: CreateApiClientOptions): ApiClient {
       });
     },
     syncMatches(token, matches) {
-      return request<{ matches: SavedMatch[]; stats: PlayerStats }>(
-        "/api/matches/sync",
-        {
-          method: "POST",
-          token,
-          body: JSON.stringify({ matches }),
-        },
-      );
+      return request<MatchPageResponse>("/api/matches/sync", {
+        method: "POST",
+        token,
+        body: JSON.stringify({ matches }),
+      });
     },
     updateMatchAccuracy(token, matchId, accuracy) {
       return request<{ match: SavedMatch; stats: PlayerStats }>(

@@ -17,8 +17,11 @@ func clearConfigEnv(t *testing.T) {
 		"MONGO_DB",
 		"JWT_SECRET",
 		"JWT_TTL",
+		"REFRESH_TTL",
 		"CORS_ORIGINS",
 		"TRUST_PROXY",
+		"TRUSTED_PROXY_HOPS",
+		"COOKIE_SECURE",
 	} {
 		t.Setenv(key, "")
 	}
@@ -37,11 +40,20 @@ func TestFromEnv_DevelopmentDefaults(t *testing.T) {
 	if cfg.JWTSecret != config.DefaultDevJWTSecret {
 		t.Fatalf("expected default dev JWT secret, got %q", cfg.JWTSecret)
 	}
-	if cfg.JWTTTL != 30*24*time.Hour {
-		t.Fatalf("expected 30d default JWTTTL, got %v", cfg.JWTTTL)
+	if cfg.JWTTTL != 15*time.Minute {
+		t.Fatalf("expected 15m default JWTTTL, got %v", cfg.JWTTTL)
+	}
+	if cfg.RefreshTTL != 30*24*time.Hour {
+		t.Fatalf("expected 30d default RefreshTTL, got %v", cfg.RefreshTTL)
 	}
 	if cfg.TrustProxy {
 		t.Fatal("expected TrustProxy=false by default")
+	}
+	if cfg.TrustedProxyHops != 1 {
+		t.Fatalf("expected TrustedProxyHops=1 by default, got %d", cfg.TrustedProxyHops)
+	}
+	if cfg.CookieSecure {
+		t.Fatal("expected CookieSecure=false in development by default")
 	}
 }
 
@@ -96,8 +108,10 @@ func TestFromEnv_ProductionAcceptsStrongJWTSecret(t *testing.T) {
 	strongSecret := "a-very-strong-random-production-secret-key-2026!"
 	t.Setenv("APP_ENV", "production")
 	t.Setenv("JWT_SECRET", strongSecret)
-	t.Setenv("JWT_TTL", "24h")
+	t.Setenv("JWT_TTL", "10m")
+	t.Setenv("REFRESH_TTL", "168h")
 	t.Setenv("TRUST_PROXY", "true")
+	t.Setenv("TRUSTED_PROXY_HOPS", "2")
 
 	cfg, err := config.FromEnv()
 	if err != nil {
@@ -109,25 +123,48 @@ func TestFromEnv_ProductionAcceptsStrongJWTSecret(t *testing.T) {
 	if cfg.JWTSecret != strongSecret {
 		t.Fatalf("expected configured secret, got %q", cfg.JWTSecret)
 	}
-	if cfg.JWTTTL != 24*time.Hour {
-		t.Fatalf("expected JWTTTL=24h, got %v", cfg.JWTTTL)
+	if cfg.JWTTTL != 10*time.Minute {
+		t.Fatalf("expected JWTTTL=10m, got %v", cfg.JWTTTL)
+	}
+	if cfg.RefreshTTL != 168*time.Hour {
+		t.Fatalf("expected RefreshTTL=168h, got %v", cfg.RefreshTTL)
 	}
 	if !cfg.TrustProxy {
 		t.Fatal("expected TrustProxy=true")
 	}
+	if cfg.TrustedProxyHops != 2 {
+		t.Fatalf("expected TrustedProxyHops=2, got %d", cfg.TrustedProxyHops)
+	}
+	if !cfg.CookieSecure {
+		t.Fatal("expected CookieSecure=true by default in production")
+	}
 }
 
-func TestFromEnv_RejectsInvalidJWTTTL(t *testing.T) {
-	clearConfigEnv(t)
-	t.Setenv("JWT_TTL", "not-a-duration")
-
-	if _, err := config.FromEnv(); err == nil {
-		t.Fatal("expected error for invalid JWT_TTL, got nil")
+func TestFromEnv_RejectsInvalidOptionsAndWildcardCORS(t *testing.T) {
+	cases := []struct {
+		name  string
+		key   string
+		value string
+	}{
+		{name: "invalid JWT_TTL", key: "JWT_TTL", value: "not-a-duration"},
+		{name: "negative JWT_TTL", key: "JWT_TTL", value: "-1h"},
+		{name: "invalid REFRESH_TTL", key: "REFRESH_TTL", value: "0s"},
+		{name: "zero TRUSTED_PROXY_HOPS", key: "TRUSTED_PROXY_HOPS", value: "0"},
+		{name: "negative TRUSTED_PROXY_HOPS", key: "TRUSTED_PROXY_HOPS", value: "-2"},
+		{name: "non-int TRUSTED_PROXY_HOPS", key: "TRUSTED_PROXY_HOPS", value: "two"},
+		{name: "invalid COOKIE_SECURE", key: "COOKIE_SECURE", value: "maybe"},
+		{name: "wildcard CORS_ORIGINS", key: "CORS_ORIGINS", value: "*"},
+		{name: "wildcard in CORS_ORIGINS list", key: "CORS_ORIGINS", value: "http://localhost:5173, *"},
 	}
 
-	t.Setenv("JWT_TTL", "-1h")
-	if _, err := config.FromEnv(); err == nil {
-		t.Fatal("expected error for non-positive JWT_TTL, got nil")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			clearConfigEnv(t)
+			t.Setenv(tc.key, tc.value)
+			if _, err := config.FromEnv(); err == nil {
+				t.Fatalf("expected error for %s=%q, got nil", tc.key, tc.value)
+			}
+		})
 	}
 }
 

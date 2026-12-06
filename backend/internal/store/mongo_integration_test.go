@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,7 +20,7 @@ func TestMongoStore_Integration(t *testing.T) {
 		t.Skip("TEST_MONGO_URI not set; skipping live MongoDB integration test")
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	dbName := fmt.Sprintf("open_chess_test_%d", time.Now().UnixNano())
@@ -31,6 +32,10 @@ func TestMongoStore_Integration(t *testing.T) {
 		_ = ms.DropDatabase(context.Background())
 		_ = ms.Close(context.Background())
 	}()
+
+	if err := ms.Ping(ctx); err != nil {
+		t.Fatalf("mongo ping failed: %v", err)
+	}
 
 	user, err := ms.CreateUser(ctx, "Fischer", "hashed-pw")
 	if err != nil {
@@ -120,13 +125,14 @@ func TestMongoStore_Integration(t *testing.T) {
 		t.Fatalf("to match m3: %v", err)
 	}
 
-	synced, st, err := ms.SyncMatches(ctx, user.ID, []model.Match{m1, m2, m3})
+	syncedPage, err := ms.SyncMatches(ctx, user.ID, []model.Match{m1, m2, m3})
 	if err != nil {
 		t.Fatalf("sync matches: %v", err)
 	}
-	if len(synced) != 3 {
-		t.Fatalf("expected 3 synced matches, got %d", len(synced))
+	if len(syncedPage.Matches) != 3 || syncedPage.HasMore {
+		t.Fatalf("expected 3 synced matches with hasMore=false, got len=%d hasMore=%v", len(syncedPage.Matches), syncedPage.HasMore)
 	}
+	st = syncedPage.Stats
 	// TotalGames=3 (local+bot+online), RatedGames=2 (m1 win, m2 loss), WinRate=50.0, AvgAcc=(94.2+60.0)/2=77.1
 	if st.TotalGames != 3 || st.RatedGames != 2 || st.Wins != 1 || st.Losses != 1 || st.Draws != 0 || st.WinRate != 50.0 {
 		t.Fatalf("unexpected aggregated stats after batch sync: %+v", st)
@@ -136,10 +142,10 @@ func TestMongoStore_Integration(t *testing.T) {
 	}
 
 	// Empty sync batch must succeed without BulkWrite error
-	if _, emptySt, err := ms.SyncMatches(ctx, user.ID, nil); err != nil {
+	if emptyPage, err := ms.SyncMatches(ctx, user.ID, nil); err != nil {
 		t.Fatalf("empty sync matches failed: %v", err)
-	} else if emptySt.TotalGames != 3 {
-		t.Fatalf("expected TotalGames=3 on empty sync, got %+v", emptySt)
+	} else if emptyPage.Stats.TotalGames != 3 {
+		t.Fatalf("expected TotalGames=3 on empty sync, got %+v", emptyPage.Stats)
 	}
 
 	// Verify user document itself holds persisted stats in MongoDB
@@ -151,6 +157,160 @@ func TestMongoStore_Integration(t *testing.T) {
 		t.Fatalf("expected persisted stats in users collection, got %+v", reloadedUser.Stats)
 	}
 
+	// Verify refresh token create, rotate, replay family revocation, and user-level revocation
+	now := time.Now().UTC()
+	rt1 := model.RefreshToken{
+		UserID:    user.ID,
+		TokenHash: "hash-rt-1",
+		FamilyID:  "fam-1",
+		ExpiresAt: now.Add(time.Hour),
+		CreatedAt: now,
+	}
+	if err := ms.CreateRefreshToken(ctx, rt1); err != nil {
+		t.Fatalf("create refresh token: %v", err)
+	}
+	rt2, err := ms.RotateRefreshToken(ctx, "hash-rt-1", model.RefreshToken{
+		TokenHash: "hash-rt-2",
+		ExpiresAt: now.Add(2 * time.Hour),
+		CreatedAt: now,
+	}, now)
+	if err != nil || rt2.UserID != user.ID || rt2.FamilyID != "fam-1" {
+		t.Fatalf("rotate refresh token: got %+v, err=%v", rt2, err)
+	}
+	// Replay of hash-rt-1 must fail and revoke hash-rt-2
+	if _, err := ms.RotateRefreshToken(ctx, "hash-rt-1", model.RefreshToken{
+		TokenHash: "hash-rt-3",
+		ExpiresAt: now.Add(2 * time.Hour),
+		CreatedAt: now,
+	}, now); !errors.Is(err, store.ErrInvalidRefreshToken) {
+		t.Fatalf("expected ErrInvalidRefreshToken on replay, got %v", err)
+	}
+	if _, err := ms.RotateRefreshToken(ctx, "hash-rt-2", model.RefreshToken{
+		TokenHash: "hash-rt-4",
+		ExpiresAt: now.Add(2 * time.Hour),
+		CreatedAt: now,
+	}, now); !errors.Is(err, store.ErrInvalidRefreshToken) {
+		t.Fatalf("expected ErrInvalidRefreshToken after family revocation, got %v", err)
+	}
+
+	// Verify pagination beyond 100 matches & concurrent same-user writes serialized cleanly
+	pagUser, err := ms.CreateUser(ctx, "PaginatedUser", "hashed-pw")
+	if err != nil {
+		t.Fatalf("create paginated user: %v", err)
+	}
+	baseTime := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	var batch []model.Match
+	for i := range 100 {
+		batch = append(batch, model.Match{
+			ID:            fmt.Sprintf("pag-%03d", i),
+			UserID:        pagUser.ID,
+			PlayedAt:      baseTime.Add(time.Duration(i/4) * time.Minute),
+			Mode:          model.ModeBot,
+			OpponentLabel: "Stockfish",
+			PlayerColor:   "w",
+			WhiteName:     "PaginatedUser",
+			BlackName:     "Stockfish",
+			Result:        "1-0",
+			ResultReason:  "Xeque-mate",
+			TimeControl:   "5+0",
+			MovesCount:    10,
+			PGN:           "1. e4 e5 1-0",
+		})
+	}
+	if _, err := ms.SyncMatches(ctx, pagUser.ID, batch); err != nil {
+		t.Fatalf("sync first 100: %v", err)
+	}
+
+	// Concurrently upsert 15 more matches for the same user
+	var wg sync.WaitGroup
+	errCh := make(chan error, 15)
+	for i := 100; i < 115; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			_, _, upErr := ms.UpsertMatch(ctx, model.Match{
+				ID:            fmt.Sprintf("pag-%03d", idx),
+				UserID:        pagUser.ID,
+				PlayedAt:      baseTime.Add(time.Duration(idx/4) * time.Minute),
+				Mode:          model.ModeBot,
+				OpponentLabel: "Stockfish",
+				PlayerColor:   "w",
+				WhiteName:     "PaginatedUser",
+				BlackName:     "Stockfish",
+				Result:        "1-0",
+				ResultReason:  "Xeque-mate",
+				TimeControl:   "5+0",
+				MovesCount:    10,
+				PGN:           "1. e4 e5 1-0",
+			})
+			if upErr != nil {
+				errCh <- upErr
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errCh)
+	for upErr := range errCh {
+		t.Fatalf("concurrent upsert failed: %v", upErr)
+	}
+
+	p1, err := ms.ListMatches(ctx, pagUser.ID, 100, nil)
+	if err != nil {
+		t.Fatalf("list page 1: %v", err)
+	}
+	if len(p1.Matches) != 100 || !p1.HasMore || p1.NextCursor == "" || p1.Stats.TotalGames != 115 || p1.Stats.Wins != 115 {
+		t.Fatalf("unexpected page 1: len=%d hasMore=%v cursor=%q stats=%+v", len(p1.Matches), p1.HasMore, p1.NextCursor, p1.Stats)
+	}
+	cur, err := model.DecodeMatchCursor(p1.NextCursor)
+	if err != nil {
+		t.Fatalf("decode nextCursor: %v", err)
+	}
+	p2, err := ms.ListMatches(ctx, pagUser.ID, 50, &cur)
+	if err != nil {
+		t.Fatalf("list page 2: %v", err)
+	}
+	if len(p2.Matches) != 15 || p2.HasMore || p2.NextCursor != "" {
+		t.Fatalf("unexpected page 2: len=%d hasMore=%v cursor=%q", len(p2.Matches), p2.HasMore, p2.NextCursor)
+	}
+	seen := make(map[string]bool, 115)
+	for _, m := range append(p1.Matches, p2.Matches...) {
+		seen[m.ID] = true
+	}
+	if len(seen) != 115 {
+		t.Fatalf("expected 115 unique matches across pages, got %d", len(seen))
+	}
+
+	// Password update + DeleteUser cleans up user, matches, and refresh tokens
+	if err := ms.UpdateUserPassword(ctx, pagUser.ID, "new-bcrypt-hash"); err != nil {
+		t.Fatalf("update password: %v", err)
+	}
+	updatedPagUser, err := ms.GetUserByID(ctx, pagUser.ID)
+	if err != nil || updatedPagUser.PasswordHash != "new-bcrypt-hash" {
+		t.Fatalf("expected updated password hash, got %+v err=%v", updatedPagUser, err)
+	}
+	if err := ms.CreateRefreshToken(ctx, model.RefreshToken{
+		UserID:    pagUser.ID,
+		TokenHash: "pag-rt-1",
+		FamilyID:  "pag-fam",
+		ExpiresAt: now.Add(time.Hour),
+		CreatedAt: now,
+	}); err != nil {
+		t.Fatalf("create pag refresh token: %v", err)
+	}
+	if err := ms.DeleteUser(ctx, pagUser.ID); err != nil {
+		t.Fatalf("delete user: %v", err)
+	}
+	if _, err := ms.GetUserByID(ctx, pagUser.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound after DeleteUser, got %v", err)
+	}
+	if _, err := ms.RotateRefreshToken(ctx, "pag-rt-1", model.RefreshToken{
+		TokenHash: "pag-rt-2",
+		ExpiresAt: now.Add(time.Hour),
+		CreatedAt: now,
+	}, now); !errors.Is(err, store.ErrInvalidRefreshToken) {
+		t.Fatalf("expected refresh tokens deleted with user, got %v", err)
+	}
+
 	// Verify UpsertMatch and SyncMatches reject missing users without inserting orphan match docs (#27)
 	missingUserID := bson.NewObjectID().Hex()
 	orphanMatch := m1
@@ -160,7 +320,7 @@ func TestMongoStore_Integration(t *testing.T) {
 	if _, _, err := ms.UpsertMatch(ctx, orphanMatch); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("expected ErrNotFound on UpsertMatch for missing user, got %v", err)
 	}
-	if _, _, err := ms.SyncMatches(ctx, missingUserID, []model.Match{orphanMatch}); !errors.Is(err, store.ErrNotFound) {
+	if _, err := ms.SyncMatches(ctx, missingUserID, []model.Match{orphanMatch}); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("expected ErrNotFound on SyncMatches for missing user, got %v", err)
 	}
 	if _, _, err := ms.UpdateMatchAccuracy(ctx, missingUserID, orphanMatch.ID, model.MatchAccuracy{White: &w}); !errors.Is(err, store.ErrNotFound) {
