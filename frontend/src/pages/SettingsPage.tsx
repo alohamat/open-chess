@@ -1,6 +1,6 @@
 import { useId, useState } from "react";
 import { useSound } from "../audio/soundContext";
-import { readAutoFlip2P, writeAutoFlip2P } from "../chess/boardSettings";
+import { useAutoFlip2P } from "../chess/boardSettings";
 import {
   COACH_DELAY_PRESETS_MS,
   COACH_DELAY_STEP_MS,
@@ -13,7 +13,7 @@ import { SoundOffIcon, SoundOnIcon } from "../layout/icons";
 import { PIECE_SETS } from "../chess/pieceSets";
 import PieceIcon from "../components/PieceIcon";
 import { THEMES, searchThemes } from "../theme/themes";
-import { useTheme } from "../theme/ThemeProvider";
+import { useTheme } from "../theme/themeContext";
 
 function formatSeconds(ms: number): string {
   const sec = ms / 1000;
@@ -24,7 +24,7 @@ export default function SettingsPage() {
   const { theme, setTheme, pieceSet, setPieceSet } = useTheme();
   const { soundEnabled, toggleSound } = useSound();
   const { coachMoveDelayMs, setCoachMoveDelayMs } = useCoachSettings();
-  const [autoFlip2P, setAutoFlip2P] = useState(() => readAutoFlip2P());
+  const [autoFlip2P, setAutoFlip2P] = useAutoFlip2P();
   const [query, setQuery] = useState("");
   const searchId = useId();
   const coachDelayId = useId();
@@ -83,9 +83,7 @@ export default function SettingsPage() {
             role="switch"
             aria-checked={autoFlip2P}
             onClick={() => {
-              const next = !autoFlip2P;
-              setAutoFlip2P(next);
-              writeAutoFlip2P(next);
+              setAutoFlip2P(!autoFlip2P);
             }}
             className={`inline-flex min-h-11 items-center gap-2 rounded-sm border-2 border-line px-3 py-1.5 text-sm font-semibold active:translate-y-px ${
               autoFlip2P

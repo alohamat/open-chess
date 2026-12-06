@@ -64,6 +64,7 @@ services:
         VITE_PEER_PORT: "${VITE_PEER_PORT:-}"
         VITE_PEER_PATH: "${VITE_PEER_PATH:-}"
         VITE_PEER_SECURE: "${VITE_PEER_SECURE:-}"
+        VITE_ICE_SERVERS: "${VITE_ICE_SERVERS:-}"
     container_name: open-chess-frontend-prod
     restart: unless-stopped
     depends_on:

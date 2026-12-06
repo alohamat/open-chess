@@ -1,5 +1,5 @@
 import { Chess, type Color, type Square } from "chess.js";
-import type { BoardCell } from "./useChessGame";
+import type { BoardCell } from "./types";
 
 export interface BoardSnapshot {
   rows: BoardCell[][];

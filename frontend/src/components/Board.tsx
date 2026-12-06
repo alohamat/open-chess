@@ -2,7 +2,7 @@ import type { Move, Square } from "chess.js";
 import { useRef } from "react";
 import { COLOR_NAME, PIECE_NAME } from "../chess/pieces";
 import { BADGE_VISUALS } from "../chess/review/classification";
-import type { BoardCell, PendingPromotion, PromotionPiece } from "../chess/useChessGame";
+import type { BoardCell, PendingPromotion, PromotionPiece } from "../chess/types";
 import type { BoardArrow } from "./boardArrows";
 import {
   BoardArrowOverlays,

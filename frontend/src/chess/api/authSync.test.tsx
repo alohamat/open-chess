@@ -994,4 +994,324 @@ describe("AuthProvider & API sync (#23)", () => {
     // localStorage cache remains capped at 100 while in-memory list holds all 105
     expect(readMatchHistory()).toHaveLength(100);
   });
+
+  it("serializes clearAllMatches after an in-flight POST /api/matches and before subsequent POST (#39)", async () => {
+    const emptyStats = {
+      totalGames: 0,
+      ratedGames: 0,
+      wins: 0,
+      draws: 0,
+      losses: 0,
+      winRate: 0,
+      averageAccuracy: null,
+      reviewedGames: 0,
+    };
+    const oneWinStats = {
+      ...emptyStats,
+      totalGames: 1,
+      ratedGames: 1,
+      wins: 1,
+      winRate: 100,
+    };
+
+    window.localStorage.setItem(
+      "open-chess:auth-session",
+      JSON.stringify({
+        token: "jwt-clear-barrier",
+        user: {
+          id: "u-clear-barrier",
+          username: "Capablanca",
+          createdAt: "2026-12-04T10:00:00Z",
+          stats: emptyStats,
+        },
+      }),
+    );
+
+    const callOrder: string[] = [];
+    let resolveFirstPost!: () => void;
+    let resolveDelete!: () => void;
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+
+      if (url.endsWith("/api/matches/sync") && method === "POST") {
+        return new Response(JSON.stringify({ matches: [], stats: emptyStats }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+
+      if (url.endsWith("/api/matches") && method === "POST") {
+        const match = JSON.parse(String(init?.body)) as SavedMatch;
+        callOrder.push(`POST:${match.id}:start`);
+        if (match.id === "pre-clear") {
+          await new Promise<void>((resolve) => {
+            resolveFirstPost = resolve;
+          });
+        }
+        callOrder.push(`POST:${match.id}:end`);
+        return new Response(JSON.stringify({ match, stats: oneWinStats }), {
+          status: 201,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+
+      if (url.endsWith("/api/matches") && method === "DELETE") {
+        callOrder.push("DELETE:start");
+        await new Promise<void>((resolve) => {
+          resolveDelete = resolve;
+        });
+        callOrder.push("DELETE:end");
+        return new Response(JSON.stringify({ stats: emptyStats }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+
+      throw new Error(`Unexpected request: ${method} ${url}`);
+    });
+
+    const api = createApiClient({ baseUrl: "http://localhost:8080", fetchFn: fetchMock });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <AuthProvider apiClient={api}>{children}</AuthProvider>
+    );
+    const { result } = renderHook(() => useAuth(), { wrapper });
+
+    await waitFor(() => {
+      expect(result.current.syncStatus).toBe("synced");
+    });
+
+    // 1. Start slow POST for pre-clear match, then trigger clearAllMatches, then record a post-clear match
+    act(() => {
+      result.current.recordMatch(sampleMatch("pre-clear"));
+      result.current.clearAllMatches();
+      result.current.recordMatch(sampleMatch("post-clear"));
+    });
+
+    // DELETE must wait for pre-clear POST, and post-clear POST must wait for DELETE
+    expect(callOrder).toEqual(["POST:pre-clear:start"]);
+    expect(result.current.syncStatus).toBe("syncing");
+
+    // 2. Finish pre-clear POST -> DELETE starts next, post-clear still blocked
+    await act(async () => {
+      resolveFirstPost();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(callOrder).toEqual([
+        "POST:pre-clear:start",
+        "POST:pre-clear:end",
+        "DELETE:start",
+      ]);
+    });
+    expect(result.current.syncStatus).toBe("syncing");
+
+    // 3. Finish DELETE -> post-clear POST runs last and stats reflect only post-clear
+    await act(async () => {
+      resolveDelete();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(result.current.syncStatus).toBe("synced");
+    });
+
+    expect(callOrder).toEqual([
+      "POST:pre-clear:start",
+      "POST:pre-clear:end",
+      "DELETE:start",
+      "DELETE:end",
+      "POST:post-clear:start",
+      "POST:post-clear:end",
+    ]);
+    expect(result.current.matches.map((m) => m.id)).toEqual(["post-clear"]);
+    expect(result.current.stats.totalGames).toBe(1);
+  });
+
+  it("tracks concurrent in-flight ops and failures before reporting synced (#39)", async () => {
+    const emptyStats = {
+      totalGames: 0,
+      ratedGames: 0,
+      wins: 0,
+      draws: 0,
+      losses: 0,
+      winRate: 0,
+      averageAccuracy: null,
+      reviewedGames: 0,
+    };
+
+    window.localStorage.setItem(
+      "open-chess:auth-session",
+      JSON.stringify({
+        token: "jwt-concurrent",
+        user: {
+          id: "u-concurrent",
+          username: "Tal",
+          createdAt: "2026-12-04T10:00:00Z",
+          stats: emptyStats,
+        },
+      }),
+    );
+
+    let resolveM1!: () => void;
+    let rejectM2!: (err: Error) => void;
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+
+      if (url.endsWith("/api/matches/sync") && method === "POST") {
+        return new Response(JSON.stringify({ matches: [], stats: emptyStats }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+
+      if (url.endsWith("/api/matches") && method === "POST") {
+        const match = JSON.parse(String(init?.body)) as SavedMatch;
+        if (match.id === "m-ok") {
+          await new Promise<void>((resolve) => {
+            resolveM1 = resolve;
+          });
+          return new Response(JSON.stringify({ match, stats: emptyStats }), {
+            status: 201,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (match.id === "m-fail") {
+          await new Promise<void>((_, reject) => {
+            rejectM2 = reject;
+          });
+        }
+      }
+
+      throw new Error(`Unexpected request: ${method} ${url}`);
+    });
+
+    const api = createApiClient({ baseUrl: "http://localhost:8080", fetchFn: fetchMock });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <AuthProvider apiClient={api}>{children}</AuthProvider>
+    );
+    const { result } = renderHook(() => useAuth(), { wrapper });
+
+    await waitFor(() => {
+      expect(result.current.syncStatus).toBe("synced");
+    });
+
+    act(() => {
+      result.current.recordMatch(sampleMatch("m-ok"));
+      result.current.recordMatch(sampleMatch("m-fail"));
+    });
+    expect(result.current.syncStatus).toBe("syncing");
+
+    // m-ok finishes first, but m-fail is still in flight -> must stay "syncing"
+    await act(async () => {
+      resolveM1();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(result.current.syncStatus).toBe("syncing");
+
+    // m-fail fails -> transitions to "offline"
+    await act(async () => {
+      rejectM2(new TypeError("Failed to fetch"));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(result.current.syncStatus).toBe("offline");
+    });
+  });
+
+  it("automatically triggers syncNow when browser online event fires after offline state (#39)", async () => {
+    const emptyStats = {
+      totalGames: 0,
+      ratedGames: 0,
+      wins: 0,
+      draws: 0,
+      losses: 0,
+      winRate: 0,
+      averageAccuracy: null,
+      reviewedGames: 0,
+    };
+
+    window.localStorage.setItem(
+      "open-chess:auth-session",
+      JSON.stringify({
+        token: "jwt-online-recovery",
+        user: {
+          id: "u-online-recovery",
+          username: "Carlsen",
+          createdAt: "2026-12-04T10:00:00Z",
+          stats: emptyStats,
+        },
+      }),
+    );
+
+    let serverOnline = false;
+    let syncCalls = 0;
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+
+      if (!serverOnline) {
+        throw new TypeError("Failed to fetch");
+      }
+
+      if (url.endsWith("/api/matches/sync") && method === "POST") {
+        syncCalls += 1;
+        const body = JSON.parse(String(init?.body)) as { matches: SavedMatch[] };
+        return new Response(
+          JSON.stringify({
+            matches: body.matches,
+            stats: {
+              ...emptyStats,
+              totalGames: body.matches.length,
+              ratedGames: body.matches.length,
+              wins: body.matches.length,
+              winRate: body.matches.length > 0 ? 100 : 0,
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      throw new Error(`Unexpected request: ${method} ${url}`);
+    });
+
+    const api = createApiClient({ baseUrl: "http://localhost:8080", fetchFn: fetchMock });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <AuthProvider apiClient={api}>{children}</AuthProvider>
+    );
+    const { result } = renderHook(() => useAuth(), { wrapper });
+
+    await waitFor(() => {
+      expect(result.current.syncStatus).toBe("offline");
+    });
+
+    act(() => {
+      result.current.recordMatch(sampleMatch("offline-recover-m1"));
+    });
+
+    await waitFor(() => {
+      expect(result.current.syncStatus).toBe("offline");
+    });
+
+    // Browser regains connectivity -> online event triggers automatic resync
+    serverOnline = true;
+    await act(async () => {
+      window.dispatchEvent(new Event("online"));
+    });
+
+    await waitFor(() => {
+      expect(result.current.syncStatus).toBe("synced");
+    });
+    expect(syncCalls).toBe(1);
+    expect(result.current.stats.totalGames).toBe(1);
+  });
 });

@@ -1,5 +1,5 @@
 import { Chess, type Square } from "chess.js";
-import type { PromotionPiece } from "../useChessGame";
+import type { PromotionPiece } from "../types";
 import {
   MAX_BOT_ELO,
   MIN_BOT_ELO,

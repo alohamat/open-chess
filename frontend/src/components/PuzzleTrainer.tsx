@@ -25,7 +25,7 @@ import type {
   PuzzleStatus,
   PuzzleTheme,
 } from "../chess/puzzles/types";
-import type { PendingPromotion, PromotionPiece } from "../chess/useChessGame";
+import type { PendingPromotion, PromotionPiece } from "../chess/types";
 import Board from "./Board";
 import MaterialBar from "./MaterialBar";
 

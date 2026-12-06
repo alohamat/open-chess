@@ -2,12 +2,11 @@ import type { Move, Square } from "chess.js";
 import {
   useCallback,
   useEffect,
-  useLayoutEffect,
   useRef,
   useState,
   type RefObject,
 } from "react";
-import type { BoardCell, PendingPromotion } from "../chess/useChessGame";
+import type { BoardCell, PendingPromotion } from "../chess/types";
 import { squareBoardCoords, type BoardArrow } from "./boardArrows";
 
 export interface DragState {
@@ -67,14 +66,14 @@ export function useBoardInteraction({
   const [drag, setDrag] = useState<DragState | null>(null);
   const [rejected, setRejected] = useState<Square | null>(null);
   const [moveAnim, setMoveAnim] = useState<MoveAnimationState | null>(null);
+  const [seenLastMove, setSeenLastMove] = useState<Move | null>(lastMove);
+  const [skipNextAnim, setSkipNextAnim] = useState(false);
   const [markedSquares, setMarkedSquares] = useState<Set<Square>>(() => new Set());
   const [drawnArrows, setDrawnArrows] = useState<BoardArrow[]>([]);
   const [rightDrag, setRightDrag] = useState<BoardArrow | null>(null);
 
   const dragRef = useRef<DragState | null>(null);
   const rightDragRef = useRef<BoardArrow | null>(null);
-  const skipNextAnimationRef = useRef(false);
-  const prevLastMoveRef = useRef<Move | null>(lastMove);
 
   const targets = selected ? legalTargets(selected) : [];
   const targetMap = new Map(targets.map((m) => [m.to, m]));
@@ -97,41 +96,40 @@ export function useBoardInteraction({
     return () => window.clearTimeout(t);
   }, [rejected]);
 
-  useLayoutEffect(() => {
-    if (lastMove === prevLastMoveRef.current) return;
-    prevLastMoveRef.current = lastMove;
-
-    if (!lastMove) {
+  if (seenLastMove !== lastMove) {
+    setSeenLastMove(lastMove);
+    if (!lastMove || skipNextAnim) {
+      if (skipNextAnim) {
+        setSkipNextAnim(false);
+      }
       setMoveAnim(null);
-      return;
-    }
-    if (skipNextAnimationRef.current) {
-      skipNextAnimationRef.current = false;
-      setMoveAnim(null);
-      return;
-    }
-
-    const offsets = new Map<Square, { dx: number; dy: number }>();
-    const fromPos = squareBoardCoords(lastMove.from, flipped);
-    const toPos = squareBoardCoords(lastMove.to, flipped);
-    offsets.set(lastMove.to, {
-      dx: (fromPos.col - toPos.col) * 100,
-      dy: (fromPos.row - toPos.row) * 100,
-    });
-
-    if (lastMove.flags.includes("k") || lastMove.flags.includes("q")) {
-      const rank = lastMove.color === "w" ? "1" : "8";
-      const rookFrom = (lastMove.flags.includes("k") ? `h${rank}` : `a${rank}`) as Square;
-      const rookTo = (lastMove.flags.includes("k") ? `f${rank}` : `d${rank}`) as Square;
-      const rFrom = squareBoardCoords(rookFrom, flipped);
-      const rTo = squareBoardCoords(rookTo, flipped);
-      offsets.set(rookTo, {
-        dx: (rFrom.col - rTo.col) * 100,
-        dy: (rFrom.row - rTo.row) * 100,
+    } else {
+      const offsets = new Map<Square, { dx: number; dy: number }>();
+      const fromPos = squareBoardCoords(lastMove.from, flipped);
+      const toPos = squareBoardCoords(lastMove.to, flipped);
+      offsets.set(lastMove.to, {
+        dx: (fromPos.col - toPos.col) * 100,
+        dy: (fromPos.row - toPos.row) * 100,
       });
-    }
 
-    setMoveAnim({ offsets, active: false });
+      if (lastMove.flags.includes("k") || lastMove.flags.includes("q")) {
+        const rank = lastMove.color === "w" ? "1" : "8";
+        const rookFrom = (lastMove.flags.includes("k") ? `h${rank}` : `a${rank}`) as Square;
+        const rookTo = (lastMove.flags.includes("k") ? `f${rank}` : `d${rank}`) as Square;
+        const rFrom = squareBoardCoords(rookFrom, flipped);
+        const rTo = squareBoardCoords(rookTo, flipped);
+        offsets.set(rookTo, {
+          dx: (rFrom.col - rTo.col) * 100,
+          dy: (rFrom.row - rTo.row) * 100,
+        });
+      }
+
+      setMoveAnim({ offsets, active: false });
+    }
+  }
+
+  useEffect(() => {
+    if (!moveAnim || moveAnim.active) return;
 
     let raf2 = 0;
     const raf1 = requestAnimationFrame(() => {
@@ -148,7 +146,7 @@ export function useBoardInteraction({
       cancelAnimationFrame(raf2);
       window.clearTimeout(timer);
     };
-  }, [lastMove, flipped]);
+  }, [moveAnim]);
 
   const cellAt = useCallback(
     (sq: Square) => {
@@ -164,9 +162,16 @@ export function useBoardInteraction({
     const piece = cellAt(premove.from).piece;
     if (!piece || piece.color !== turn) return;
     const { from, to } = premove;
-    setPremove(null);
-    setPremoveSelected(null);
-    onMove(from, to);
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      setPremove(null);
+      setPremoveSelected(null);
+      onMove(from, to);
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [premove, interactive, pending, turn, cellAt, onMove]);
 
   const attempt = useCallback(
@@ -320,9 +325,8 @@ export function useBoardInteraction({
           setPremoveSelected(null);
           return;
         }
-        skipNextAnimationRef.current = true;
-        if (!attempt(d.from, to)) {
-          skipNextAnimationRef.current = false;
+        if (attempt(d.from, to)) {
+          setSkipNextAnim(true);
         }
       }
     };

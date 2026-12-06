@@ -5,6 +5,7 @@ import { useChessGame } from "../useChessGame";
 import {
   createPeerRoomTransport,
   isRoomMessage,
+  parseIceServers,
   resolvePeerOptions,
 } from "./peerTransport";
 import {
@@ -115,6 +116,16 @@ function createControllableRoomHub() {
         handler({ status: currentStatus });
         return () => stateHandlers.delete(handler);
       },
+      reconnect() {
+        const currentRoom = rooms.get(code);
+        if (role === "guest" && currentRoom?.host) {
+          queueMicrotask(() => {
+            currentRoom.host?.emitState({ status: "connected" });
+            currentRoom.guest?.emitState({ status: "connected" });
+            currentRoom.host?.emitMsg({ type: "hello", role: "guest" });
+          });
+        }
+      },
       close() {
         msgHandlers.clear();
         stateHandlers.clear();
@@ -126,6 +137,17 @@ function createControllableRoomHub() {
     factory,
     inject(code: string, target: RoomRole, message: unknown) {
       rooms.get(code)?.[target]?.emitMsg(message as RoomMessage);
+    },
+    dropConnection(code: string) {
+      const room = rooms.get(code);
+      room?.host?.emitState({
+        status: "disconnected",
+        error: "O oponente desconectou da sala. Aguardando reconexão...",
+      });
+      room?.guest?.emitState({
+        status: "disconnected",
+        error: "Conexão interrompida. Tentando reconectar...",
+      });
     },
   };
 }
@@ -837,5 +859,230 @@ describe("Multiplayer Security Hardening (#29) - Adversarial Protocol Validation
     });
     expect(host.result.current.status.kind).toBe("playing");
     expect(host.result.current.history).toHaveLength(0);
+  });
+
+  it("parses VITE_ICE_SERVERS JSON and comma-separated TURN/STUN config into PeerJS options (#39)", () => {
+    expect(parseIceServers("")).toBeUndefined();
+    expect(parseIceServers("{invalid-json")).toBeUndefined();
+    expect(parseIceServers("http://not-ice.example.com")).toBeUndefined();
+
+    expect(
+      parseIceServers(
+        '[{"urls":"stun:stun.l.google.com:19302"},{"urls":["turn:turn.example.com:3478","turns:turn.example.com:5349"],"username":"chess","credential":"secret"}]',
+      ),
+    ).toEqual([
+      { urls: "stun:stun.l.google.com:19302" },
+      {
+        urls: ["turn:turn.example.com:3478", "turns:turn.example.com:5349"],
+        username: "chess",
+        credential: "secret",
+      },
+    ]);
+
+    expect(
+      parseIceServers("stun:stun.l.google.com:19302, turn:turn.example.com:3478, bad://x"),
+    ).toEqual([
+      { urls: "stun:stun.l.google.com:19302" },
+      { urls: "turn:turn.example.com:3478" },
+    ]);
+
+    expect(
+      resolvePeerOptions({
+        VITE_PEER_HOST: "signal.open-chess.local",
+        VITE_ICE_SERVERS:
+          '[{"urls":"turn:turn.open-chess.local:3478","username":"u1","credential":"p1"}]',
+      }),
+    ).toEqual({
+      host: "signal.open-chess.local",
+      config: {
+        iceServers: [
+          {
+            urls: "turn:turn.open-chess.local:3478",
+            username: "u1",
+            credential: "p1",
+          },
+        ],
+      },
+    });
+  });
+
+  it("prevents host half-open connection race from preempting an in-progress handshake (#39)", () => {
+    peerMockState.constructorCalls.length = 0;
+    peerMockState.instances.length = 0;
+
+    const states: RoomTransportState[] = [];
+    const transport = createPeerRoomTransport({ role: "host", code: "RACE99" });
+    transport.onStateChange((state) => states.push(state));
+
+    const peer = peerMockState.instances[0];
+    peer.emit("open");
+
+    const makeFakeConn = () => {
+      const handlers = new Map<string, (...args: unknown[]) => void>();
+      return {
+        open: false,
+        handlers,
+        on(event: string, cb: (...args: unknown[]) => void) {
+          handlers.set(event, cb);
+          return this;
+        },
+        send: vi.fn(),
+        close: vi.fn(),
+      };
+    };
+
+    const guest1 = makeFakeConn();
+    const guest2 = makeFakeConn();
+
+    // Guest 1 starts handshake (still half-open: open === false)
+    peer.emit("connection", guest1);
+    expect(guest1.close).not.toHaveBeenCalled();
+
+    // Guest 2 arrives during Guest 1's handshake -> must be rejected without closing Guest 1
+    peer.emit("connection", guest2);
+    expect(guest2.close).toHaveBeenCalledTimes(1);
+    expect(guest1.close).not.toHaveBeenCalled();
+
+    // If Guest 1's handshake fails before opening, slot is freed and a new guest can connect
+    guest1.handlers.get("close")?.();
+    expect(states[states.length - 1]).toEqual({ status: "waiting" });
+
+    const guest3 = makeFakeConn();
+    peer.emit("connection", guest3);
+    expect(guest3.close).not.toHaveBeenCalled();
+    guest3.open = true;
+    guest3.handlers.get("open")?.();
+    expect(states[states.length - 1]).toEqual({ status: "connected" });
+
+    transport.close();
+  });
+
+  it("resyncs board state and clocks on transient mid-match disconnect and rejects unsolicited state-sync (#39)", async () => {
+    const { hub, host, guest, code, tc } = await setupConnectedMatch("3+2");
+
+    // Host (White) plays e4 after 2s, Guest (Black) plays e5 after 3s
+    act(() => {
+      vi.advanceTimersByTime(2_000);
+    });
+    await act(async () => {
+      expect(host.result.current.tryMove("e2", "e4")).toBe(true);
+      await Promise.resolve();
+    });
+
+    act(() => {
+      vi.advanceTimersByTime(3_000);
+    });
+    await act(async () => {
+      expect(guest.result.current.tryMove("e7", "e5")).toBe(true);
+      await Promise.resolve();
+    });
+
+    expect(host.result.current.history.map((m) => m.san)).toEqual(["e4", "e5"]);
+    expect(guest.result.current.history.map((m) => m.san)).toEqual(["e4", "e5"]);
+
+    // Adversarial host cannot inject state-sync while connection is healthy (no prior disconnect)
+    const startFen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+    act(() => {
+      hub.inject(code, "guest", {
+        type: "state-sync",
+        hostColor: "w",
+        timeControl: tc,
+        fen: startFen,
+        whiteMs: 180_000,
+        blackMs: 1_000,
+        turn: "w",
+      });
+    });
+    expect(guest.result.current.history.map((m) => m.san)).toEqual(["e4", "e5"]);
+
+    // Simulate transient drop mid-match -> both clocks pause
+    const hostWhiteBeforeDrop = host.result.current.clockState.whiteMs;
+    const hostBlackBeforeDrop = host.result.current.clockState.blackMs;
+    act(() => {
+      hub.dropConnection(code);
+    });
+    expect(host.result.current.roomState.status).toBe("disconnected");
+    expect(guest.result.current.roomState.status).toBe("disconnected");
+    expect(host.result.current.clockState.activeColor).toBeNull();
+    expect(guest.result.current.clockState.activeColor).toBeNull();
+
+    // Even if time passes while disconnected, clocks remain paused
+    act(() => {
+      vi.advanceTimersByTime(5_000);
+    });
+    expect(host.result.current.clockState.whiteMs).toBe(hostWhiteBeforeDrop);
+
+    // Guest explicitly reconnects -> Host resyncs FEN/PGN + clocks and match continues cleanly
+    await act(async () => {
+      guest.result.current.reconnectPrivateRoom();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(host.result.current.roomState.status).toBe("connected");
+    expect(guest.result.current.roomState.status).toBe("connected");
+    expect(host.result.current.clockState.activeColor).toBe("w");
+    expect(guest.result.current.clockState.activeColor).toBe("w");
+    expect(guest.result.current.clockState.whiteMs).toBe(hostWhiteBeforeDrop);
+    expect(guest.result.current.clockState.blackMs).toBe(hostBlackBeforeDrop);
+    expect(guest.result.current.history.map((m) => m.san)).toEqual(["e4", "e5"]);
+
+    // Subsequent move after reconnect synchronizes normally
+    await act(async () => {
+      expect(host.result.current.tryMove("g1", "f3")).toBe(true);
+      await Promise.resolve();
+    });
+    expect(guest.result.current.history.map((m) => m.san)).toEqual(["e4", "e5", "Nf3"]);
+  });
+
+  it("auto-retries guest connection after transient WebRTC close in peerTransport (#39)", () => {
+    peerMockState.constructorCalls.length = 0;
+    peerMockState.instances.length = 0;
+
+    const makeFakeConn = () => {
+      const handlers = new Map<string, (...args: unknown[]) => void>();
+      return {
+        open: false,
+        handlers,
+        on(event: string, cb: (...args: unknown[]) => void) {
+          handlers.set(event, cb);
+          return this;
+        },
+        send: vi.fn(),
+        close: vi.fn(),
+      };
+    };
+
+    const conn1 = makeFakeConn();
+    const conn2 = makeFakeConn();
+
+    const transport = createPeerRoomTransport({ role: "guest", code: "RECON1" });
+    const peer = peerMockState.instances[0];
+    peer.connect.mockReturnValueOnce(conn1).mockReturnValueOnce(conn2);
+
+    const states: RoomTransportState[] = [];
+    transport.onStateChange((s) => states.push(s));
+
+    peer.emit("open");
+    conn1.open = true;
+    conn1.handlers.get("open")?.();
+    expect(states[states.length - 1]).toEqual({ status: "connected" });
+
+    // Transient drop (no prior "leave" message) -> transitions to disconnected and schedules reconnect
+    conn1.open = false;
+    conn1.handlers.get("close")?.();
+    expect(states[states.length - 1]?.status).toBe("disconnected");
+
+    vi.advanceTimersByTime(1_000);
+    expect(peer.connect).toHaveBeenCalledTimes(2);
+
+    // Second connection opens -> sends hello again and returns to connected
+    conn2.open = true;
+    conn2.handlers.get("open")?.();
+    expect(states[states.length - 1]).toEqual({ status: "connected" });
+    expect(conn2.send).toHaveBeenCalledWith({ type: "hello", role: "guest" });
+
+    transport.close();
   });
 });

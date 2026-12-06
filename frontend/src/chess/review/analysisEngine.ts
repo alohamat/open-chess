@@ -1,7 +1,7 @@
 import { Chess, type Color, type Square } from "chess.js";
 import { createWorkerTransport, parseUciBestMove } from "../bot/stockfishEngine";
 import type { UciMove, UciTransport } from "../bot/types";
-import type { PromotionPiece } from "../useChessGame";
+import type { PromotionPiece } from "../types";
 import type { AnalysisEngine, EvaluateRequest, PositionEvaluation, PvLine } from "./types";
 
 export const DEFAULT_ANALYSIS_MOVETIME_MS = 260;

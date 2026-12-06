@@ -7,12 +7,8 @@ import type { SavedMatch } from "./matchHistory";
 import { extractRoomCode } from "./multiplayer/types";
 import { buildMatchPgn } from "./pgn";
 import { useGameReview } from "./review/useGameReview";
-import {
-  useChessGame,
-  type GameStatus,
-  type MatchConfig,
-  type UseChessGameOptions,
-} from "./useChessGame";
+import type { GameStatus, MatchConfig, UseChessGameOptions } from "./types";
+import { useChessGame } from "./useChessGame";
 
 function resolveSavedResult(status: GameStatus): SavedMatch["result"] {
   if (status.kind === "draw") return "1/2-1/2";
