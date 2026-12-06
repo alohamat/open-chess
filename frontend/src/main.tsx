@@ -5,6 +5,7 @@ import './index.css'
 import App from './App.tsx'
 import { SoundProvider } from './audio/SoundProvider'
 import { AuthProvider } from './chess/api/AuthProvider'
+import { BoardProvider } from './chess/BoardProvider'
 import { CoachSettingsProvider } from './chess/CoachSettingsProvider'
 import { ThemeProvider } from './theme/ThemeProvider'
 
@@ -15,7 +16,9 @@ createRoot(document.getElementById('root')!).render(
         <SoundProvider>
           <CoachSettingsProvider>
             <AuthProvider>
-              <App />
+              <BoardProvider>
+                <App />
+              </BoardProvider>
             </AuthProvider>
           </CoachSettingsProvider>
         </SoundProvider>

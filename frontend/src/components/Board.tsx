@@ -163,7 +163,7 @@ export default function Board({
   const dragRef = useRef<DragState | null>(null);
   const rightDragRef = useRef<{ from: Square; to: Square } | null>(null);
   const skipNextAnimationRef = useRef(false);
-  const prevLastMoveRef = useRef<Move | null>(null);
+  const prevLastMoveRef = useRef<Move | null>(lastMove);
 
   const targets = selected ? legalTargets(selected) : [];
   const targetMap = new Map(targets.map((m) => [m.to, m]));

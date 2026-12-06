@@ -1,22 +1,17 @@
 import { Chess, type Move, type Square } from "chess.js";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useInRouterContext } from "react-router-dom";
 import { useSound } from "../audio/soundContext";
 import { resolveMoveSound } from "../audio/soundEvents";
 import { boardSnapshotAtFen } from "../chess/boardSnapshot";
 import { readAutoFlip2P } from "../chess/boardSettings";
-import { useCoachSettings } from "../chess/coachSettingsContext";
-import { useAuth } from "../chess/api/authContext";
-import type { SavedMatch } from "../chess/matchHistory";
-import { extractRoomCode } from "../chess/multiplayer/types";
+import { useBoardContext, type BoardContextValue } from "../chess/boardContext";
+import { BoardProvider } from "../chess/BoardProvider";
 import { buildMatchPgn, downloadPgnFile } from "../chess/pgn";
 import { COLOR_NAME } from "../chess/pieces";
-import { useGameReview } from "../chess/review/useGameReview";
 import {
-  useChessGame,
   type BotStatus,
   type GameStatus,
-  type MatchConfig,
   type PendingPromotion,
   type PromotionPiece,
   type UseChessGameOptions,
@@ -67,75 +62,31 @@ function formatGameStatusText(
   return `Vez das ${COLOR_NAME[status.turn]}.`;
 }
 
-function resolveSavedResult(status: GameStatus): SavedMatch["result"] {
-  if (status.kind === "draw") return "1/2-1/2";
-  if (status.kind === "checkmate" || status.kind === "resigned" || status.kind === "timeout") {
-    return status.winner === "w" ? "1-0" : "0-1";
-  }
-  return "1/2-1/2";
-}
-
-function resolveResultReason(status: GameStatus): string {
-  switch (status.kind) {
-    case "checkmate":
-      return "Xeque-mate";
-    case "resigned":
-      return "Desistência";
-    case "timeout":
-      return "Tempo esgotado";
-    case "draw":
-      return status.reason;
-    default:
-      return "Finalizada";
-  }
-}
-
-function resolveOpponentLabel(config: MatchConfig, roomCode: string | null): string {
-  if (config.mode === "local") return "2 jogadores";
-  if (config.mode === "online") return roomCode ? `Sala ${roomCode}` : "Sala privada";
-  const elo = config.difficulty.mode === "max" ? "Máximo" : `${config.difficulty.elo} Elo`;
-  return config.coachMode ? `Bot treinador (${elo})` : `Stockfish (${elo})`;
-}
-
 export default function BoardPage({ gameOptions }: BoardPageProps) {
+  const boardCtx = useBoardContext();
+  if (boardCtx && !gameOptions) {
+    return <BoardPageContent boardCtx={boardCtx} />;
+  }
+  return (
+    <BoardProvider gameOptions={gameOptions}>
+      <BoardPageWithContext />
+    </BoardProvider>
+  );
+}
+
+function BoardPageWithContext() {
+  const boardCtx = useBoardContext();
+  if (!boardCtx) {
+    throw new Error("BoardPageWithContext must be used within a BoardProvider");
+  }
+  return <BoardPageContent boardCtx={boardCtx} />;
+}
+
+function BoardPageContent({ boardCtx }: { boardCtx: BoardContextValue }) {
   const inRouter = useInRouterContext();
-  const initialRoomCode = useMemo(() => {
-    if (typeof window === "undefined") return "";
-    const param = new URLSearchParams(window.location.search).get("room");
-    return param ? (extractRoomCode(param) ?? "") : "";
-  }, []);
-
   const { soundEnabled, toggleSound, playSound } = useSound();
-  const { coachMoveDelayMs } = useCoachSettings();
-  const { user, recordMatch, recordMatchAccuracy } = useAuth();
-  const chess = useChessGame({
-    ...gameOptions,
-    coachMoveDelayMs: gameOptions?.coachMoveDelayMs ?? coachMoveDelayMs,
-    onSound: (cue) => {
-      playSound(cue);
-      gameOptions?.onSound?.(cue);
-    },
-  });
+  const { chess, review, coachActive, initialRoomCode } = boardCtx;
   const { status, history, fens, botStatus, botError } = chess;
-
-  const joinedFromUrlRef = useRef(false);
-  useEffect(() => {
-    if (!initialRoomCode || joinedFromUrlRef.current) return;
-    joinedFromUrlRef.current = true;
-    chess.joinPrivateRoom(initialRoomCode);
-  }, [chess, initialRoomCode]);
-
-  const coachActive =
-    chess.config.mode === "bot" && chess.config.coachMode && !chess.setupOpen;
-
-  const review = useGameReview({
-    history,
-    fens,
-    coachMode: coachActive,
-    playerColor: chess.playerColor,
-    engineFactory: gameOptions?.analysisEngineFactory,
-    movetimeMs: gameOptions?.analysisMovetimeMs,
-  });
 
   const autoFlip2P = readAutoFlip2P();
   const effectiveFlipped =
@@ -176,92 +127,7 @@ export default function BoardPage({ gameOptions }: BoardPageProps) {
     return () => window.clearTimeout(timer);
   }, [pgnNotice]);
 
-  const savedMatchIdRef = useRef<string | null>(null);
-  useEffect(() => {
-    if (status.kind === "playing" || history.length === 0) return;
-    if (savedMatchIdRef.current === chess.matchId) return;
-    savedMatchIdRef.current = chess.matchId;
 
-    const pgn = buildMatchPgn({
-      history,
-      initialFen: fens[0],
-      status,
-      config: chess.config,
-      playerColor: chess.playerColor,
-    });
-
-    const selfLabel = user?.username ?? "Você";
-
-    const whiteName =
-      chess.config.mode === "bot"
-        ? chess.playerColor === "w"
-          ? selfLabel
-          : chess.config.coachMode
-            ? "Bot treinador"
-            : "Stockfish"
-        : chess.config.mode === "online"
-          ? chess.playerColor === "w"
-            ? selfLabel
-            : "Oponente"
-          : "Brancas";
-
-    const blackName =
-      chess.config.mode === "bot"
-        ? chess.playerColor === "b"
-          ? selfLabel
-          : chess.config.coachMode
-            ? "Bot treinador"
-            : "Stockfish"
-        : chess.config.mode === "online"
-          ? chess.playerColor === "b"
-            ? selfLabel
-            : "Oponente"
-          : "Pretas";
-
-    recordMatch({
-      id: chess.matchId,
-      playedAt: new Date().toISOString(),
-      mode: chess.config.mode,
-      opponentLabel: resolveOpponentLabel(chess.config, chess.roomState.code),
-      playerColor: chess.playerColor,
-      whiteName,
-      blackName,
-      result: resolveSavedResult(status),
-      resultReason: resolveResultReason(status),
-      timeControl: chess.config.timeControl.label,
-      movesCount: Math.ceil(history.length / 2),
-      accuracy: review.summary
-        ? {
-            white: review.summary.whiteAccuracy,
-            black: review.summary.blackAccuracy,
-          }
-        : null,
-      pgn,
-    });
-  }, [
-    chess.config,
-    chess.matchId,
-    chess.playerColor,
-    chess.roomState.code,
-    fens,
-    history,
-    recordMatch,
-    review.summary,
-    status,
-    user?.username,
-  ]);
-
-  const recordedAccuracyKeyRef = useRef<string | null>(null);
-  useEffect(() => {
-    if (!review.summary || status.kind === "playing" || history.length === 0) return;
-    const key = `${chess.matchId}:${review.summary.whiteAccuracy}:${review.summary.blackAccuracy}`;
-    if (recordedAccuracyKeyRef.current === key) return;
-    recordedAccuracyKeyRef.current = key;
-    recordMatchAccuracy(chess.matchId, {
-      white: review.summary.whiteAccuracy,
-      black: review.summary.blackAccuracy,
-    });
-  }, [chess.matchId, history.length, recordMatchAccuracy, review.summary, status.kind]);
 
   const handleExportPgn = useCallback(() => {
     if (history.length === 0) return;

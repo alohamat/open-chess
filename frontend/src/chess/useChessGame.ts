@@ -76,6 +76,96 @@ export interface UseChessGameOptions {
   clockTickMs?: number;
   randomColor?: () => Color;
   onSound?: (cue: SoundCue) => void;
+  persistMatch?: boolean;
+}
+
+export const CURRENT_MATCH_STORAGE_KEY = "open-chess:current-match";
+
+interface PersistedClock {
+  enabled: boolean;
+  whiteMs: number;
+  blackMs: number;
+  incrementMs: number;
+  activeColor: Color | null;
+  savedAt: number;
+}
+
+interface PersistedMatchPayload {
+  version: 1;
+  matchId: string;
+  pgn: string;
+  config: MatchConfig;
+  setupOpen: boolean;
+  matchStarted: boolean;
+  playerColor: Color;
+  flipped: boolean;
+  resignedWinner: Color | null;
+  timeoutWinner: Color | null;
+  agreedDraw: boolean;
+  clock: PersistedClock;
+}
+
+interface RestoredMatch {
+  game: Chess;
+  matchId: string;
+  config: MatchConfig;
+  setupOpen: boolean;
+  matchStarted: boolean;
+  playerColor: Color;
+  flipped: boolean;
+  resignedWinner: Color | null;
+  timeoutWinner: Color | null;
+  agreedDraw: boolean;
+  clock: PersistedClock;
+}
+
+function loadPersistedMatch(): RestoredMatch | null {
+  try {
+    const raw = localStorage.getItem(CURRENT_MATCH_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PersistedMatchPayload>;
+    if (
+      parsed.version !== 1 ||
+      typeof parsed.matchId !== "string" ||
+      typeof parsed.pgn !== "string" ||
+      !parsed.config ||
+      parsed.config.mode === "online"
+    ) {
+      return null;
+    }
+    const game = new Chess();
+    if (parsed.pgn.trim().length > 0) {
+      game.loadPgn(parsed.pgn);
+    }
+    return {
+      game,
+      matchId: parsed.matchId,
+      config: parsed.config,
+      setupOpen: Boolean(parsed.setupOpen),
+      matchStarted: Boolean(parsed.matchStarted),
+      playerColor: parsed.playerColor === "b" ? "b" : "w",
+      flipped: Boolean(parsed.flipped),
+      resignedWinner:
+        parsed.resignedWinner === "w" || parsed.resignedWinner === "b"
+          ? parsed.resignedWinner
+          : null,
+      timeoutWinner:
+        parsed.timeoutWinner === "w" || parsed.timeoutWinner === "b"
+          ? parsed.timeoutWinner
+          : null,
+      agreedDraw: Boolean(parsed.agreedDraw),
+      clock: parsed.clock ?? {
+        enabled: false,
+        whiteMs: 0,
+        blackMs: 0,
+        incrementMs: 0,
+        activeColor: null,
+        savedAt: Date.now(),
+      },
+    };
+  } catch {
+    return null;
+  }
 }
 
 const DEFAULT_CONFIG: MatchConfig = {
@@ -124,21 +214,37 @@ function createMatchId(): string {
 }
 
 export function useChessGame(options?: UseChessGameOptions) {
-  const [game] = useState(() => new Chess());
+  const [restored] = useState<RestoredMatch | null>(() =>
+    options?.persistMatch ? loadPersistedMatch() : null,
+  );
+  const [game] = useState(() => restored?.game ?? new Chess());
   const [version, setVersion] = useState(0);
-  const [matchId, setMatchId] = useState<string>(() => createMatchId());
+  const [matchId, setMatchId] = useState<string>(() => restored?.matchId ?? createMatchId());
   const [pending, setPending] = useState<PendingPromotion | null>(null);
-  const [config, setConfigState] = useState<MatchConfig>(DEFAULT_CONFIG);
-  const [setupOpen, setSetupOpen] = useState(true);
-  const [matchStarted, setMatchStarted] = useState(false);
-  const [playerColor, setPlayerColor] = useState<Color>("w");
-  const [flipped, setFlipped] = useState(false);
-  const [resignedWinner, setResignedWinner] = useState<Color | null>(null);
-  const [timeoutWinner, setTimeoutWinner] = useState<Color | null>(null);
-  const [agreedDraw, setAgreedDraw] = useState(false);
+  const [config, setConfigState] = useState<MatchConfig>(() => restored?.config ?? DEFAULT_CONFIG);
+  const [setupOpen, setSetupOpen] = useState(() => restored?.setupOpen ?? true);
+  const [matchStarted, setMatchStarted] = useState(() => restored?.matchStarted ?? false);
+  const [playerColor, setPlayerColor] = useState<Color>(() => restored?.playerColor ?? "w");
+  const [flipped, setFlipped] = useState(() => restored?.flipped ?? false);
+  const [resignedWinner, setResignedWinner] = useState<Color | null>(
+    () => restored?.resignedWinner ?? null,
+  );
+  const [timeoutWinner, setTimeoutWinner] = useState<Color | null>(
+    () => restored?.timeoutWinner ?? null,
+  );
+  const [agreedDraw, setAgreedDraw] = useState(() => restored?.agreedDraw ?? false);
   const [botStatus, setBotStatus] = useState<BotStatus>("idle");
   const [botError, setBotError] = useState<string | null>(null);
-  const [clockState, setClockState] = useState<ClockState>(INITIAL_CLOCK_STATE);
+  const [clockState, setClockState] = useState<ClockState>(() =>
+    restored?.clock.enabled
+      ? {
+          enabled: true,
+          whiteMs: restored.clock.whiteMs,
+          blackMs: restored.clock.blackMs,
+          activeColor: restored.clock.activeColor,
+        }
+      : INITIAL_CLOCK_STATE,
+  );
   const [roomState, setRoomState] = useState<RoomState>(INITIAL_ROOM_STATE);
 
   const optionsRef = useRef(options);
@@ -161,12 +267,12 @@ export function useChessGame(options?: UseChessGameOptions) {
   });
 
   const clockRef = useRef({
-    enabled: false,
-    whiteMs: 0,
-    blackMs: 0,
-    incrementMs: 0,
-    activeColor: null as Color | null,
-    lastTickAt: 0,
+    enabled: restored?.clock.enabled ?? false,
+    whiteMs: restored?.clock.whiteMs ?? 0,
+    blackMs: restored?.clock.blackMs ?? 0,
+    incrementMs: restored?.clock.incrementMs ?? 0,
+    activeColor: restored?.clock.activeColor ?? (null as Color | null),
+    lastTickAt: Date.now(),
   });
 
   const engineRef = useRef<BotEngine | null>(null);
@@ -921,7 +1027,7 @@ export function useChessGame(options?: UseChessGameOptions) {
         }
       }
     }
-    return {
+      return {
       rows,
       history,
       fens,
@@ -1164,6 +1270,150 @@ export function useChessGame(options?: UseChessGameOptions) {
     (config.mode === "online"
       ? roomState.status === "connected" && matchStarted
       : matchStarted || snapshot.history.length > 0);
+
+  useEffect(() => {
+    if (!optionsRef.current?.persistMatch) return;
+    try {
+      if (config.mode === "online") {
+        localStorage.removeItem(CURRENT_MATCH_STORAGE_KEY);
+        return;
+      }
+      const payload: PersistedMatchPayload = {
+        version: 1,
+        matchId,
+        pgn: game.pgn(),
+        config,
+        setupOpen,
+        matchStarted,
+        playerColor,
+        flipped,
+        resignedWinner,
+        timeoutWinner,
+        agreedDraw,
+        clock: {
+          enabled: clockRef.current.enabled,
+          whiteMs: clockRef.current.whiteMs,
+          blackMs: clockRef.current.blackMs,
+          incrementMs: clockRef.current.incrementMs,
+          activeColor: clockRef.current.activeColor,
+          savedAt: Date.now(),
+        },
+      };
+      localStorage.setItem(CURRENT_MATCH_STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      /* storage unavailable */
+    }
+  }, [
+    version,
+    game,
+    matchId,
+    config,
+    setupOpen,
+    matchStarted,
+    playerColor,
+    flipped,
+    resignedWinner,
+    timeoutWinner,
+    agreedDraw,
+    clockState.enabled,
+    clockState.activeColor,
+  ]);
+
+  useEffect(() => {
+    if (!optionsRef.current?.persistMatch) return;
+    try {
+      if (config.mode === "online") {
+        localStorage.removeItem(CURRENT_MATCH_STORAGE_KEY);
+        return;
+      }
+      const payload: PersistedMatchPayload = {
+        version: 1,
+        matchId,
+        pgn: game.pgn(),
+        config,
+        setupOpen,
+        matchStarted,
+        playerColor,
+        flipped,
+        resignedWinner,
+        timeoutWinner,
+        agreedDraw,
+        clock: {
+          enabled: clockRef.current.enabled,
+          whiteMs: clockRef.current.whiteMs,
+          blackMs: clockRef.current.blackMs,
+          incrementMs: clockRef.current.incrementMs,
+          activeColor: clockRef.current.activeColor,
+          savedAt: Date.now(),
+        },
+      };
+      localStorage.setItem(CURRENT_MATCH_STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      /* storage unavailable */
+    }
+  }, [
+    version,
+    game,
+    matchId,
+    config,
+    setupOpen,
+    matchStarted,
+    playerColor,
+    flipped,
+    resignedWinner,
+    timeoutWinner,
+    agreedDraw,
+    clockState.enabled,
+    clockState.activeColor,
+  ]);
+
+  useEffect(() => {
+    if (!optionsRef.current?.persistMatch) return;
+    try {
+      if (config.mode === "online") {
+        localStorage.removeItem(CURRENT_MATCH_STORAGE_KEY);
+        return;
+      }
+      const payload: PersistedMatchPayload = {
+        version: 1,
+        matchId,
+        pgn: game.pgn(),
+        config,
+        setupOpen,
+        matchStarted,
+        playerColor,
+        flipped,
+        resignedWinner,
+        timeoutWinner,
+        agreedDraw,
+        clock: {
+          enabled: clockRef.current.enabled,
+          whiteMs: clockRef.current.whiteMs,
+          blackMs: clockRef.current.blackMs,
+          incrementMs: clockRef.current.incrementMs,
+          activeColor: clockRef.current.activeColor,
+          savedAt: Date.now(),
+        },
+      };
+      localStorage.setItem(CURRENT_MATCH_STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      /* storage unavailable */
+    }
+  }, [
+    version,
+    game,
+    matchId,
+    config,
+    setupOpen,
+    matchStarted,
+    playerColor,
+    flipped,
+    resignedWinner,
+    timeoutWinner,
+    agreedDraw,
+    clockState.enabled,
+    clockState.activeColor,
+  ]);
 
   return {
     game,
