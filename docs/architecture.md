@@ -3,10 +3,13 @@
 This document describes the verified architecture of **open-chess**.
 
 ## Repository Layout
-- `frontend/` - Vite + React 19 + TypeScript + Tailwind CSS v4 single-page application.
-- `backend/` - Go HTTP/REST service with MongoDB persistence for player accounts, match history, and aggregated performance statistics.
-- `docker-compose.yml` - Local container orchestration for MongoDB 7 (`mongodb`) and the Go API (`backend`).
-- `docs/` - Project documentation and design/implementation specs (`docs/superpowers/`).
+- `frontend/` - Vite + React 19 + TypeScript + Tailwind CSS v4 single-page application, plus production multi-stage `frontend/Dockerfile` and hardened Nginx reverse-proxy configuration (`frontend/nginx/default.conf`, `frontend/nginx/security-headers.conf`).
+- `backend/` - Go HTTP/REST service with MongoDB persistence for player accounts, match history, and aggregated performance statistics, packaged via `backend/Dockerfile`.
+- `docker-compose.yml` - Local development container orchestration for MongoDB 7 (`127.0.0.1:27017`) and the Go API (`127.0.0.1:8080`, with healthcheck).
+- `docker-compose.prod.yml` & `.env.prod.example` - Production container topology orchestrating authenticated MongoDB 7, fail-closed Go API (`APP_ENV=production`), and non-root Nginx frontend reverse proxy on an internal bridge network (`open_chess_internal`).
+- `.github/workflows/ci.yml` - Automated GitHub Actions CI pipeline running frontend lint/build/tests, Go `vet`/`-race`/MongoDB 7 integration tests, Docker Compose validation, and container image build/hardening checks.
+- `README.md` - Root project overview, dev/prod quickstart, environment variables, and production deployment checklist.
+- `docs/` - Project documentation (`docs/architecture.md`, `docs/contracts.md`) and design/implementation specs (`docs/superpowers/`).
 - `AGENTS.md` - Entry-point instructions for AI agents.
 
 ## Backend Structure (`backend/`)
@@ -43,7 +46,7 @@ This document describes the verified architecture of **open-chess**.
   - `Board.tsx` - Accessible `role="grid"` chessboard composed with `boardArrows.ts` (SVG arrow geometry & coordinate mapping), `useBoardInteraction.ts` (pointer drag, right-click annotations, premoves, move animations, and roving `tabIndex` keyboard navigation), and `BoardOverlays.tsx` (SVG arrow layers, classification badge overlay, and drag ghost).
   - `ChessClock.tsx`, `EvaluationBar.tsx`, `GameReviewPanel.tsx`, `PuzzleTrainer.tsx`, `CoachCard.tsx`, `MatchSetupPanel.tsx`, `MatchHistoryList.tsx`, `MaterialBar.tsx`, `ClassificationBadge.tsx`, `PromotionDialog.tsx`, `PieceIcon.tsx`.
 - **`layout/`**: `AppLayout.tsx` and `icons.tsx`.
-- **`audio/` & `theme/`**: Sound effects and theme definitions.
+- **`audio/` & `theme/`**: Sound effects and theme definitions (paired with synchronous external `frontend/public/theme-init.js` anti-FOUC bootstrap for strict CSP compliance without inline scripts).
 
 ## Stockfish WASM Integration
 Configured in `frontend/vite.config.ts` via `stockfishAssetsPlugin()`:

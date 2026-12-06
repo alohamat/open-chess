@@ -1,0 +1,128 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  frontend:
+    name: Frontend (Lint, Build & Tests)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint (oxlint)
+        run: npm run lint
+
+      - name: Type-check & build (tsc + vite)
+        run: npm run build
+
+      - name: Run unit & component tests (vitest)
+        run: npm test
+
+  backend:
+    name: Backend (Vet, Race & MongoDB Integration)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      mongodb:
+        image: mongo:7
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'quit(db.adminCommand({ ping: 1 }).ok ? 0 : 1)'"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+
+      - name: Static analysis (go vet)
+        run: go vet ./...
+
+      - name: Run unit, HTTP & live MongoDB integration tests (-race)
+        env:
+          TEST_MONGO_URI: mongodb://127.0.0.1:27017
+        run: go test -race -v ./...
+
+  docker:
+    name: Docker (Compose Validation & Image Builds)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate Docker Compose configs
+        run: |
+          docker compose -f docker-compose.yml config -q
+          MONGO_INITDB_ROOT_USERNAME=ci \
+          MONGO_INITDB_ROOT_PASSWORD=ci-mongo-password-123456 \
+          JWT_SECRET=ci-jwt-secret-must-be-at-least-32-chars \
+          docker compose -f docker-compose.prod.yml config -q
+
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build backend Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./backend
+          file: ./backend/Dockerfile
+          push: false
+          load: true
+          tags: open-chess-backend:ci
+          cache-from: type=gha,scope=backend
+          cache-to: type=gha,mode=max,scope=backend
+
+      - name: Build frontend Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./frontend
+          file: ./frontend/Dockerfile
+          push: false
+          load: true
+          tags: open-chess-frontend:ci
+          cache-from: type=gha,scope=frontend
+          cache-to: type=gha,mode=max,scope=frontend
+
+      - name: Smoke-test container hardening and Nginx config
+        run: |
+          test "$(docker run --rm --entrypoint id open-chess-backend:ci -u)" = "10001"
+          test "$(docker run --rm --entrypoint id open-chess-frontend:ci -u)" = "101"
+          docker run --rm --entrypoint nginx open-chess-frontend:ci -t
+          if docker run --rm -e APP_ENV=production open-chess-backend:ci; then
+            echo "Expected backend to fail closed without JWT_SECRET in production"
+            exit 1
+          fi
