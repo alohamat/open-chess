@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, Link } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -8,6 +8,7 @@ import { AuthProvider } from "./api/AuthProvider";
 import { useAuth } from "./api/authContext";
 import { createApiClient, type ApiClient } from "./api/client";
 import { BoardProvider } from "./BoardProvider";
+import { useBoardContext } from "./boardContext";
 import { CoachSettingsProvider } from "./CoachSettingsProvider";
 
 function SyncStatusBadge() {
@@ -178,5 +179,53 @@ describe("BoardProvider", () => {
     expect((postRequests[0].body as { accuracy: unknown }).accuracy).toBeNull();
     expect(patchRequests).toHaveLength(0);
     expect(screen.getByTestId("sync-status")).toHaveTextContent("synced");
+  });
+
+  it("isolates 100ms clock ticks from BoardContext so consumers do not re-render at 10 Hz (#30)", () => {
+    vi.useFakeTimers();
+    try {
+      const contextRenderSpy = vi.fn();
+
+      function ContextObserver() {
+        useBoardContext();
+        contextRenderSpy();
+        return null;
+      }
+
+      render(
+        <MemoryRouter initialEntries={["/"]}>
+          <SoundProvider>
+            <CoachSettingsProvider>
+              <AuthProvider>
+                <BoardProvider>
+                  <ContextObserver />
+                  <BoardPage />
+                </BoardProvider>
+              </AuthProvider>
+            </CoachSettingsProvider>
+          </SoundProvider>
+        </MemoryRouter>,
+      );
+
+      // Select 2-player local mode and 5+0 Blitz clock, then start the match
+      fireEvent.click(screen.getByText(/2 jogadores/i));
+      fireEvent.click(screen.getByRole("button", { name: "5+0" }));
+      fireEvent.click(screen.getByRole("button", { name: /iniciar partida/i }));
+
+      expect(screen.getByLabelText(/Relógio brancas: 05:00/i)).toBeInTheDocument();
+
+      contextRenderSpy.mockClear();
+
+      // Advance 3 seconds (30 clock ticks at 100 ms)
+      act(() => {
+        vi.advanceTimersByTime(3_000);
+      });
+
+      // Clock UI updated to 04:57 while BoardContext triggered zero re-renders
+      expect(screen.getByLabelText(/Relógio brancas: 04:57/i)).toBeInTheDocument();
+      expect(contextRenderSpy).toHaveBeenCalledTimes(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -1,4 +1,5 @@
 import type { Color } from "chess.js";
+import { memo } from "react";
 import { COLOR_NAME } from "../chess/pieces";
 import { formatClockMs } from "../chess/timeControl";
 
@@ -9,7 +10,7 @@ interface ChessClockProps {
   label?: string;
 }
 
-export default function ChessClock({
+const ChessClock = memo(function ChessClock({
   color,
   remainingMs,
   active,
@@ -38,4 +39,6 @@ export default function ChessClock({
       <span className="text-base">{formatted}</span>
     </div>
   );
-}
+});
+
+export default ChessClock;

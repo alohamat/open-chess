@@ -152,9 +152,16 @@ function buildOpeningMap(): Map<string, string> {
   return map;
 }
 
-const OPENING_MAP = buildOpeningMap();
+let openingMap: Map<string, string> | null = null;
+
+function getOpeningMap(): Map<string, string> {
+  if (!openingMap) {
+    openingMap = buildOpeningMap();
+  }
+  return openingMap;
+}
 
 export function lookupOpening(fenAfter: string, ply: number): string | null {
   if (ply < 1 || ply > MAX_BOOK_PLY) return null;
-  return OPENING_MAP.get(normalizeFenKey(fenAfter)) ?? null;
+  return getOpeningMap().get(normalizeFenKey(fenAfter)) ?? null;
 }

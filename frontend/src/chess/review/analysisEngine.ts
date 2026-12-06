@@ -5,7 +5,12 @@ import type { PromotionPiece } from "../useChessGame";
 import type { AnalysisEngine, EvaluateRequest, PositionEvaluation, PvLine } from "./types";
 
 export const DEFAULT_ANALYSIS_MOVETIME_MS = 260;
+export const DEFAULT_MAX_CACHE_ENTRIES = 500;
 const PROMO_SET = new Set<PromotionPiece>(["q", "r", "b", "n"]);
+
+export interface AnalysisEngineOptions {
+  maxCacheEntries?: number;
+}
 
 export function normalizeFenKey(fen: string): string {
   const parts = fen.trim().split(/\s+/);
@@ -95,9 +100,20 @@ function pvRootKey(line: PvLine): string {
 
 type EnginePhase = "idle" | "waiting_uciok" | "waiting_readyok" | "searching" | "draining_stop";
 
+interface CacheEntry {
+  multiPv: 1 | 2;
+  depth: number;
+  evaluation: PositionEvaluation;
+}
+
 export function createAnalysisEngine(
   createTransport: () => UciTransport = createWorkerTransport,
+  options?: AnalysisEngineOptions,
 ): AnalysisEngine {
+  const maxCacheEntries = Math.max(
+    0,
+    Math.floor(options?.maxCacheEntries ?? DEFAULT_MAX_CACHE_ENTRIES),
+  );
   let transport: UciTransport | null = null;
   let unbindMessage: (() => void) | null = null;
   let unbindError: (() => void) | null = null;
@@ -106,19 +122,42 @@ export function createAnalysisEngine(
   let phase: EnginePhase = "idle";
   let activeJob: EvalJob | null = null;
   const queue: EvalJob[] = [];
-  const cache = new Map<
-    string,
-    { multiPv: 1 | 2; depth: number; evaluation: PositionEvaluation }
-  >();
+  const cache = new Map<string, CacheEntry>();
 
   const canUseCached = (
-    entry: { multiPv: 1 | 2; depth: number; evaluation: PositionEvaluation } | undefined,
+    entry: CacheEntry | undefined,
     multiPv: 1 | 2,
     requestedDepth: number | undefined,
-  ): entry is { multiPv: 1 | 2; depth: number; evaluation: PositionEvaluation } => {
+  ): entry is CacheEntry => {
     if (!entry || entry.multiPv < multiPv) return false;
     if (requestedDepth !== undefined && entry.depth < requestedDepth) return false;
     return true;
+  };
+
+  const getUsableCached = (
+    fenKey: string,
+    multiPv: 1 | 2,
+    requestedDepth: number | undefined,
+  ): CacheEntry | undefined => {
+    const entry = cache.get(fenKey);
+    if (!canUseCached(entry, multiPv, requestedDepth)) return undefined;
+    // Refresh recency for LRU eviction.
+    cache.delete(fenKey);
+    cache.set(fenKey, entry);
+    return entry;
+  };
+
+  const setCached = (fenKey: string, entry: CacheEntry) => {
+    if (maxCacheEntries <= 0) return;
+    if (cache.has(fenKey)) {
+      cache.delete(fenKey);
+    }
+    cache.set(fenKey, entry);
+    while (cache.size > maxCacheEntries) {
+      const oldestKey = cache.keys().next().value;
+      if (oldestKey === undefined) break;
+      cache.delete(oldestKey);
+    }
   };
 
   const teardownTransport = () => {
@@ -223,7 +262,7 @@ export function createAnalysisEngine(
       job.multiPv > existing.multiPv ||
       (job.multiPv === existing.multiPv && achievedDepth >= existing.depth)
     ) {
-      cache.set(job.fenKey, { multiPv: job.multiPv, depth: achievedDepth, evaluation });
+      setCached(job.fenKey, { multiPv: job.multiPv, depth: achievedDepth, evaluation });
     }
     return evaluation;
   };
@@ -334,8 +373,8 @@ export function createAnalysisEngine(
   const pump = () => {
     if (phase !== "idle" || activeJob !== null || queue.length === 0) return;
     const next = queue.shift()!;
-    const cached = cache.get(next.fenKey);
-    if (canUseCached(cached, next.multiPv, next.req.depth)) {
+    const cached = getUsableCached(next.fenKey, next.multiPv, next.req.depth);
+    if (cached) {
       next.cleanupAbort();
       next.resolve(cached.evaluation);
       pump();
@@ -419,8 +458,8 @@ export function createAnalysisEngine(
         });
       }
 
-      const cached = cache.get(fenKey);
-      if (canUseCached(cached, multiPv, req.depth)) {
+      const cached = getUsableCached(fenKey, multiPv, req.depth);
+      if (cached) {
         return Promise.resolve(cached.evaluation);
       }
 
