@@ -72,10 +72,14 @@ All error responses return `{ "error": "<mensagem em PT-BR>" }`.
 - **PGN Import/Export**:
   - Handled client-side in `frontend/src/chess/pgn.ts` using `chess.js`.
 
-## Implemented Client-Side Contracts (Issue #21)
-- **Private Rooms P2P Protocol (`frontend/src/chess/multiplayer/types.ts`, `peerTransport.ts`)**:
-  - Transport: WebRTC DataChannel via `peerjs` (`open-chess-room-<CODE>` peer IDs), with invite URL `/?room=<CODE>`.
+## Implemented Client-Side Contracts (Issue #21 & #29)
+- **Private Rooms P2P Protocol (`frontend/src/chess/multiplayer/types.ts`, `peerTransport.ts`, `useChessGame.ts`)**:
+  - Transport: WebRTC DataChannel via `peerjs` (`open-chess-room-<CODE>` peer IDs), with invite URL `/?room=<CODE>`. Optional self-hosted signaling server settings can be configured via `VITE_PEER_HOST`, `VITE_PEER_PORT`, `VITE_PEER_PATH`, and `VITE_PEER_SECURE` (defaults to the PeerJS cloud server when unset).
+  - Room Codes: 6-character codes generated via `crypto.getRandomValues()` with unbiased rejection sampling.
   - Messages (`RoomMessage` union): `hello`, `match-init`, `move`, `resign`, `timeout`, `draw-offer`, `draw-response`, `rematch-request`, `rematch-accept`, `leave`.
+  - Protocol Validation & Authority:
+    - `isRoomMessage` performs per-message-type runtime schema validation (`chess.js` `validateFen`, algebraic squares, promotion piece enum, finite bounded clock values, valid `Color`/`RoomRole`/`TimeControl`) in both `peerTransport.ts` and `useChessGame.ts`.
+    - `useChessGame.ts` enforces role and lifecycle preconditions (`hello` host-only pre-match; `match-init` guest-only pre-match; `rematch-accept` guest-only post-match after local rematch request; `resign` and `draw-offer` restricted to opponent color; `draw-response` requires pending local `drawOfferSent`; `move` requires opponent's turn and never overwrites the local player's clock; `timeout` requires enabled clock, active flagged side, and remaining local time within tolerance).
 - **Local Match History (`frontend/src/chess/matchHistory.ts`)**:
   - Storage key: `open-chess:match-history` (JSON array of `SavedMatch`, capped at 100 entries), synchronized with `/api/matches` when signed in and used as standalone storage when guest or offline.
 
