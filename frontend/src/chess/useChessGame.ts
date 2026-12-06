@@ -4,7 +4,7 @@ import { resolveMoveSound, type SoundCue } from "../audio/soundEvents";
 import { createStockfishEngine } from "./bot/stockfishEngine";
 import { DEFAULT_BOT_ELO, type BotDifficulty, type BotEngine, type UciMove } from "./bot/types";
 import { DEFAULT_COACH_DELAY_MS } from "./coachSettingsContext";
-import { createPeerRoomTransport } from "./multiplayer/peerTransport";
+import { createPeerRoomTransport, isRoomMessage } from "./multiplayer/peerTransport";
 import {
   extractRoomCode,
   generateRoomCode,
@@ -188,6 +188,9 @@ const INITIAL_ROOM_STATE: RoomState = {
   rematchSent: false,
 };
 
+const REMOTE_CLOCK_SYNC_TOLERANCE_MS = 2_000;
+const REMOTE_TIMEOUT_TOLERANCE_MS = 2_000;
+
 const INITIAL_CLOCK_STATE: ClockState = {
   enabled: false,
   whiteMs: 0,
@@ -264,6 +267,10 @@ export function useChessGame(options?: UseChessGameOptions) {
     roomStatus: "idle" as RoomConnectionStatus,
     roomRole: null as RoomRole | null,
     roomCode: null as string | null,
+    drawOfferFrom: null as Color | null,
+    drawOfferSent: false,
+    rematchRequested: false,
+    rematchSent: false,
   });
 
   const clockRef = useRef({
@@ -389,6 +396,10 @@ export function useChessGame(options?: UseChessGameOptions) {
     stateRef.current.roomStatus = "idle";
     stateRef.current.roomRole = null;
     stateRef.current.roomCode = null;
+    stateRef.current.drawOfferFrom = null;
+    stateRef.current.drawOfferSent = false;
+    stateRef.current.rematchRequested = false;
+    stateRef.current.rematchSent = false;
     setRoomState(INITIAL_ROOM_STATE);
   }, []);
 
@@ -616,6 +627,10 @@ export function useChessGame(options?: UseChessGameOptions) {
       stateRef.current.resignedWinner = null;
       stateRef.current.timeoutWinner = null;
       stateRef.current.agreedDraw = false;
+      stateRef.current.drawOfferFrom = null;
+      stateRef.current.drawOfferSent = false;
+      stateRef.current.rematchRequested = false;
+      stateRef.current.rematchSent = false;
 
       setPlayerColor(resolvedPlayerColor);
       setSetupOpen(false);
@@ -640,10 +655,18 @@ export function useChessGame(options?: UseChessGameOptions) {
 
   const handleRoomMessage = useCallback(
     (msg: RoomMessage) => {
+      if (!isRoomMessage(msg)) return;
       const s = stateRef.current;
+      if (s.config.mode !== "online" || s.roomRole === null) return;
+      const isMatchOver =
+        s.resignedWinner !== null ||
+        s.timeoutWinner !== null ||
+        s.agreedDraw ||
+        game.isGameOver();
+
       switch (msg.type) {
         case "hello": {
-          if (s.roomRole !== "host") return;
+          if (s.roomRole !== "host" || msg.role !== "guest" || s.matchStarted) return;
           const pickRandom = optionsRef.current?.randomColor ?? defaultRandomColor;
           const hostColor: Color =
             s.config.sideChoice === "random" ? pickRandom() : s.config.sideChoice;
@@ -661,6 +684,17 @@ export function useChessGame(options?: UseChessGameOptions) {
           break;
         }
         case "match-init": {
+          if (s.roomRole !== "guest" || s.matchStarted) return;
+          let fenTurn: Color;
+          try {
+            const probe = new Chess();
+            probe.load(msg.fen);
+            if (probe.isGameOver()) return;
+            fenTurn = probe.turn();
+          } catch {
+            return;
+          }
+          if (fenTurn !== msg.turn) return;
           const guestColor: Color = msg.hostColor === "w" ? "b" : "w";
           const nextConfig: MatchConfig = {
             ...s.config,
@@ -680,28 +714,52 @@ export function useChessGame(options?: UseChessGameOptions) {
           break;
         }
         case "move": {
-          if (
-            s.resignedWinner !== null ||
-            s.timeoutWinner !== null ||
-            s.agreedDraw ||
-            game.isGameOver()
-          ) {
+          if (s.roomStatus !== "connected" || !s.matchStarted || isMatchOver) {
             return;
           }
+          if (game.turn() === s.playerColor) {
+            return;
+          }
+          const opponentColor: Color = s.playerColor === "w" ? "b" : "w";
+          const c = clockRef.current;
+          const previousOpponentMs = opponentColor === "w" ? c.whiteMs : c.blackMs;
+          const now = Date.now();
+          const elapsed =
+            c.enabled && c.activeColor === opponentColor && c.lastTickAt > 0
+              ? Math.max(0, now - c.lastTickAt)
+              : 0;
           try {
             const applied = game.move({
               from: msg.from,
               to: msg.to,
               promotion: msg.promotion,
             });
+            const overAfterMove = game.isGameOver();
             setPending(null);
-            if (clockRef.current.enabled) {
-              clockRef.current.whiteMs = msg.whiteMs;
-              clockRef.current.blackMs = msg.blackMs;
-              clockRef.current.activeColor = game.isGameOver() ? null : game.turn();
-              clockRef.current.lastTickAt = Date.now();
+            if (c.enabled) {
+              const increment = overAfterMove ? 0 : c.incrementMs;
+              const localOpponentMs = Math.max(0, previousOpponentMs - elapsed) + increment;
+              const reportedOpponentMs = opponentColor === "w" ? msg.whiteMs : msg.blackMs;
+              const maxAllowedOpponentMs = Math.min(
+                previousOpponentMs + increment,
+                localOpponentMs + REMOTE_CLOCK_SYNC_TOLERANCE_MS,
+              );
+              const reconciledOpponentMs =
+                reportedOpponentMs <= maxAllowedOpponentMs
+                  ? reportedOpponentMs
+                  : localOpponentMs;
+
+              if (opponentColor === "w") {
+                c.whiteMs = reconciledOpponentMs;
+              } else {
+                c.blackMs = reconciledOpponentMs;
+              }
+              c.activeColor = overAfterMove ? null : game.turn();
+              c.lastTickAt = now;
               syncClockState();
             }
+            stateRef.current.drawOfferFrom = null;
+            stateRef.current.drawOfferSent = false;
             setRoomState((prev) => ({
               ...prev,
               drawOfferFrom: null,
@@ -715,7 +773,8 @@ export function useChessGame(options?: UseChessGameOptions) {
           break;
         }
         case "resign": {
-          if (s.resignedWinner !== null || s.timeoutWinner !== null || s.agreedDraw) return;
+          if (s.roomStatus !== "connected" || !s.matchStarted || isMatchOver) return;
+          if (msg.color === s.playerColor) return;
           const winner: Color = msg.color === "w" ? "b" : "w";
           stopClock();
           setPending(null);
@@ -726,7 +785,22 @@ export function useChessGame(options?: UseChessGameOptions) {
           break;
         }
         case "timeout": {
-          if (s.resignedWinner !== null || s.timeoutWinner !== null || s.agreedDraw) return;
+          if (s.roomStatus !== "connected" || !s.matchStarted || isMatchOver) return;
+          const c = clockRef.current;
+          if (!c.enabled) return;
+          const flaggedColor: Color = msg.winner === "w" ? "b" : "w";
+          if (c.activeColor !== flaggedColor) return;
+          const now = Date.now();
+          const elapsed = c.lastTickAt > 0 ? Math.max(0, now - c.lastTickAt) : 0;
+          const baseRemainingMs = flaggedColor === "w" ? c.whiteMs : c.blackMs;
+          const liveRemainingMs = Math.max(0, baseRemainingMs - elapsed);
+          if (liveRemainingMs > REMOTE_TIMEOUT_TOLERANCE_MS) return;
+
+          if (flaggedColor === "w") {
+            c.whiteMs = 0;
+          } else {
+            c.blackMs = 0;
+          }
           stopClock();
           setPending(null);
           stateRef.current.timeoutWinner = msg.winner;
@@ -736,13 +810,17 @@ export function useChessGame(options?: UseChessGameOptions) {
           break;
         }
         case "draw-offer": {
-          if (s.resignedWinner !== null || s.timeoutWinner !== null || s.agreedDraw || game.isGameOver()) {
-            return;
-          }
+          if (s.roomStatus !== "connected" || !s.matchStarted || isMatchOver) return;
+          if (msg.from === s.playerColor) return;
+          stateRef.current.drawOfferFrom = msg.from;
           setRoomState((prev) => ({ ...prev, drawOfferFrom: msg.from }));
           break;
         }
         case "draw-response": {
+          if (s.roomStatus !== "connected" || !s.matchStarted || isMatchOver) return;
+          if (!s.drawOfferSent) return;
+          stateRef.current.drawOfferFrom = null;
+          stateRef.current.drawOfferSent = false;
           if (msg.accepted) {
             stopClock();
             setPending(null);
@@ -765,11 +843,40 @@ export function useChessGame(options?: UseChessGameOptions) {
           break;
         }
         case "rematch-request": {
+          if (s.roomStatus !== "connected" || !s.matchStarted || !isMatchOver) return;
+          if (s.roomRole === "host" && s.rematchSent) {
+            const nextHostColor: Color = s.playerColor === "w" ? "b" : "w";
+            const tc = s.config.timeControl;
+            beginOnlineMatch(nextHostColor, tc);
+            transportRef.current?.send({
+              type: "rematch-accept",
+              hostColor: nextHostColor,
+              timeControl: tc,
+            });
+            return;
+          }
+          stateRef.current.rematchRequested = true;
           setRoomState((prev) => ({ ...prev, rematchRequested: true }));
           break;
         }
         case "rematch-accept": {
+          if (
+            s.roomRole !== "guest" ||
+            s.roomStatus !== "connected" ||
+            !s.matchStarted ||
+            !isMatchOver ||
+            !s.rematchSent
+          ) {
+            return;
+          }
           const guestColor: Color = msg.hostColor === "w" ? "b" : "w";
+          const nextConfig: MatchConfig = {
+            ...s.config,
+            mode: "online",
+            timeControl: msg.timeControl,
+          };
+          stateRef.current.config = nextConfig;
+          setConfigState(nextConfig);
           beginOnlineMatch(guestColor, msg.timeControl);
           break;
         }
@@ -925,6 +1032,10 @@ export function useChessGame(options?: UseChessGameOptions) {
       stateRef.current.resignedWinner = null;
       stateRef.current.timeoutWinner = null;
       stateRef.current.agreedDraw = false;
+      stateRef.current.drawOfferFrom = null;
+      stateRef.current.drawOfferSent = false;
+      stateRef.current.rematchRequested = false;
+      stateRef.current.rematchSent = false;
 
       setPlayerColor(resolvedColor);
       setSetupOpen(false);
@@ -1077,6 +1188,8 @@ export function useChessGame(options?: UseChessGameOptions) {
           whiteMs: clockRef.current.whiteMs,
           blackMs: clockRef.current.blackMs,
         });
+        stateRef.current.drawOfferFrom = null;
+        stateRef.current.drawOfferSent = false;
         setRoomState((prev) => ({
           ...prev,
           drawOfferFrom: null,
@@ -1178,6 +1291,7 @@ export function useChessGame(options?: UseChessGameOptions) {
     if (s.resignedWinner !== null || s.timeoutWinner !== null || s.agreedDraw || game.isGameOver()) {
       return;
     }
+    s.drawOfferSent = true;
     transportRef.current?.send({ type: "draw-offer", from: s.playerColor });
     setRoomState((prev) => ({ ...prev, drawOfferSent: true }));
   }, [game]);
@@ -1185,12 +1299,25 @@ export function useChessGame(options?: UseChessGameOptions) {
   const respondDraw = useCallback(
     (accept: boolean) => {
       const s = stateRef.current;
-      if (s.config.mode !== "online" || s.roomStatus !== "connected") return;
+      if (
+        s.config.mode !== "online" ||
+        s.roomStatus !== "connected" ||
+        !s.matchStarted ||
+        s.drawOfferFrom === null ||
+        s.resignedWinner !== null ||
+        s.timeoutWinner !== null ||
+        s.agreedDraw ||
+        game.isGameOver()
+      ) {
+        return;
+      }
+      s.drawOfferFrom = null;
       transportRef.current?.send({ type: "draw-response", accepted: accept });
       if (accept) {
         stopClock();
         setPending(null);
         s.agreedDraw = true;
+        s.drawOfferSent = false;
         setAgreedDraw(true);
         setRoomState((prev) => ({
           ...prev,
@@ -1203,13 +1330,25 @@ export function useChessGame(options?: UseChessGameOptions) {
         setRoomState((prev) => ({ ...prev, drawOfferFrom: null }));
       }
     },
-    [stopClock, sync],
+    [game, stopClock, sync],
   );
 
   const requestRematch = useCallback(() => {
     const s = stateRef.current;
-    if (s.config.mode !== "online" || s.roomStatus !== "connected") return;
-    if (roomState.rematchRequested) {
+    const isMatchOver =
+      s.resignedWinner !== null ||
+      s.timeoutWinner !== null ||
+      s.agreedDraw ||
+      game.isGameOver();
+    if (
+      s.config.mode !== "online" ||
+      s.roomStatus !== "connected" ||
+      !s.matchStarted ||
+      !isMatchOver
+    ) {
+      return;
+    }
+    if (s.roomRole === "host" && s.rematchRequested) {
       const nextHostColor: Color = s.playerColor === "w" ? "b" : "w";
       const tc = s.config.timeControl;
       beginOnlineMatch(nextHostColor, tc);
@@ -1220,9 +1359,10 @@ export function useChessGame(options?: UseChessGameOptions) {
       });
       return;
     }
+    s.rematchSent = true;
     transportRef.current?.send({ type: "rematch-request" });
     setRoomState((prev) => ({ ...prev, rematchSent: true }));
-  }, [beginOnlineMatch, roomState.rematchRequested]);
+  }, [beginOnlineMatch, game]);
 
   const retryBotMove = useCallback(() => {
     const s = stateRef.current;

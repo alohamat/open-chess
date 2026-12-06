@@ -63,11 +63,26 @@ const ROOM_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 export const ROOM_CODE_LENGTH = 6;
 
 export function generateRoomCode(): string {
-  let code = "";
-  for (let i = 0; i < ROOM_CODE_LENGTH; i++) {
-    const idx = Math.floor(Math.random() * ROOM_CODE_ALPHABET.length);
-    code += ROOM_CODE_ALPHABET[idx];
+  const cryptoObj = globalThis.crypto;
+  if (!cryptoObj || typeof cryptoObj.getRandomValues !== "function") {
+    throw new Error("Gerador criptográfico indisponível (crypto.getRandomValues).");
   }
+
+  const alphabetLength = ROOM_CODE_ALPHABET.length;
+  const maxUnbiasedByte = Math.floor(256 / alphabetLength) * alphabetLength;
+  const bytes = new Uint8Array(ROOM_CODE_LENGTH);
+  let code = "";
+
+  while (code.length < ROOM_CODE_LENGTH) {
+    cryptoObj.getRandomValues(bytes);
+    for (let i = 0; i < bytes.length && code.length < ROOM_CODE_LENGTH; i++) {
+      const value = bytes[i];
+      if (value < maxUnbiasedByte) {
+        code += ROOM_CODE_ALPHABET[value % alphabetLength];
+      }
+    }
+  }
+
   return code;
 }
 
