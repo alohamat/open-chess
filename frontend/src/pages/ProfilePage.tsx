@@ -27,11 +27,16 @@ export default function ProfilePage() {
     syncStatus,
     authError,
     isAuthenticating,
+    hasMoreMatches,
+    isLoadingMoreMatches,
     clearAuthError,
     login,
     register,
     logout,
     syncNow,
+    loadMoreMatches,
+    changePassword,
+    deleteAccount,
     removeMatch,
     clearAllMatches,
   } = useAuth();
@@ -40,6 +45,17 @@ export default function ProfilePage() {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [localValidation, setLocalValidation] = useState<string | null>(null);
+  const [accountNotice, setAccountNotice] = useState<string | null>(null);
+
+  const [activeAccountPanel, setActiveAccountPanel] = useState<
+    "none" | "password" | "delete"
+  >("none");
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmNewPassword, setConfirmNewPassword] = useState("");
+  const [deletePassword, setDeletePassword] = useState("");
+  const [accountActionError, setAccountActionError] = useState<string | null>(null);
+  const [isSubmittingAccountAction, setIsSubmittingAccountAction] = useState(false);
 
   const handleAuthSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -55,19 +71,97 @@ export default function ProfilePage() {
       return;
     }
     setLocalValidation(null);
+    setAccountNotice(null);
     const ok =
       authTab === "login"
         ? await login(trimmed, password)
         : await register(trimmed, password);
     if (ok) {
       setPassword("");
+      setActiveAccountPanel("none");
+      setAccountActionError(null);
     }
   };
 
   const handleSwitchTab = (next: "login" | "register") => {
     setAuthTab(next);
     setLocalValidation(null);
+    setAccountNotice(null);
     clearAuthError();
+  };
+
+  const handleToggleAccountPanel = (panel: "password" | "delete") => {
+    setAccountActionError(null);
+    setAccountNotice(null);
+    setCurrentPassword("");
+    setNewPassword("");
+    setConfirmNewPassword("");
+    setDeletePassword("");
+    setActiveAccountPanel((prev) => (prev === panel ? "none" : panel));
+  };
+
+  const handleChangePasswordSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!currentPassword) {
+      setAccountActionError("Informe sua senha atual.");
+      return;
+    }
+    if (newPassword.length < 6 || newPassword.length > 72) {
+      setAccountActionError("A nova senha deve ter entre 6 e 72 caracteres.");
+      return;
+    }
+    if (newPassword !== confirmNewPassword) {
+      setAccountActionError("A confirmação da nova senha não confere.");
+      return;
+    }
+    setAccountActionError(null);
+    setIsSubmittingAccountAction(true);
+    try {
+      const result = await changePassword(currentPassword, newPassword);
+      if (result.ok) {
+        setCurrentPassword("");
+        setNewPassword("");
+        setConfirmNewPassword("");
+        setActiveAccountPanel("none");
+        setAuthTab("login");
+        setAccountNotice(
+          "Senha alterada com sucesso. Entre novamente com sua nova senha.",
+        );
+      } else {
+        setAccountActionError(
+          result.error ?? "Não foi possível alterar a senha.",
+        );
+      }
+    } finally {
+      setIsSubmittingAccountAction(false);
+    }
+  };
+
+  const handleDeleteAccountSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!deletePassword) {
+      setAccountActionError(
+        "Informe sua senha atual para confirmar a exclusão da conta.",
+      );
+      return;
+    }
+    setAccountActionError(null);
+    setIsSubmittingAccountAction(true);
+    try {
+      const result = await deleteAccount(deletePassword);
+      if (result.ok) {
+        setDeletePassword("");
+        setActiveAccountPanel("none");
+        setAuthTab("login");
+        setAccountNotice("Sua conta foi excluída permanentemente.");
+      } else {
+        setAccountActionError(
+          result.error ?? "Não foi possível excluir a conta.",
+        );
+      }
+    } finally {
+      setIsSubmittingAccountAction(false);
+    }
   };
 
   const handleReview = (match: SavedMatch) => {
@@ -98,7 +192,7 @@ export default function ProfilePage() {
         className="grid gap-4 rounded-sm border-2 border-line bg-surface p-4 sm:p-5"
       >
         {user ? (
-          <div className="grid gap-3">
+          <div className="grid gap-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="grid gap-1">
                 <h2 id="account-title" className="font-display text-xl font-bold">
@@ -124,6 +218,30 @@ export default function ProfilePage() {
                 </button>
                 <button
                   type="button"
+                  onClick={() => handleToggleAccountPanel("password")}
+                  aria-expanded={activeAccountPanel === "password"}
+                  className={`min-h-11 rounded-sm border-2 border-line px-3 py-1.5 text-sm font-semibold active:translate-y-px ${
+                    activeAccountPanel === "password"
+                      ? "bg-accent text-accent-ink"
+                      : "bg-paper hover:bg-surface-strong"
+                  }`}
+                >
+                  Alterar senha
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleToggleAccountPanel("delete")}
+                  aria-expanded={activeAccountPanel === "delete"}
+                  className={`min-h-11 rounded-sm border-2 border-line px-3 py-1.5 text-sm font-semibold active:translate-y-px ${
+                    activeAccountPanel === "delete"
+                      ? "bg-accent text-accent-ink"
+                      : "bg-paper hover:bg-surface-strong"
+                  }`}
+                >
+                  Excluir conta
+                </button>
+                <button
+                  type="button"
                   onClick={logout}
                   className="min-h-11 rounded-sm border-2 border-line bg-paper px-3 py-1.5 text-sm font-semibold hover:bg-surface-strong active:translate-y-px"
                 >
@@ -131,6 +249,173 @@ export default function ProfilePage() {
                 </button>
               </div>
             </div>
+
+            {activeAccountPanel === "password" && (
+              <form
+                onSubmit={(e) => void handleChangePasswordSubmit(e)}
+                className="grid gap-3 rounded-sm border-2 border-line bg-paper p-4"
+              >
+                <div className="grid gap-0.5">
+                  <h3 className="font-display text-base font-bold">Alterar senha</h3>
+                  <p className="text-xs text-ink-soft">
+                    Todas as sessões ativas serão encerradas após a atualização da senha.
+                  </p>
+                </div>
+
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <div className="grid gap-1">
+                    <label
+                      htmlFor="account-current-password"
+                      className="text-xs font-semibold"
+                    >
+                      Senha atual
+                    </label>
+                    <input
+                      id="account-current-password"
+                      type="password"
+                      autoComplete="current-password"
+                      value={currentPassword}
+                      onChange={(e) => {
+                        setCurrentPassword(e.target.value);
+                        if (accountActionError) setAccountActionError(null);
+                      }}
+                      className="min-h-11 w-full rounded-sm border-2 border-line bg-surface px-3 py-2 text-sm text-ink"
+                    />
+                  </div>
+
+                  <div className="grid gap-1">
+                    <label
+                      htmlFor="account-new-password"
+                      className="text-xs font-semibold"
+                    >
+                      Nova senha
+                    </label>
+                    <input
+                      id="account-new-password"
+                      type="password"
+                      autoComplete="new-password"
+                      value={newPassword}
+                      onChange={(e) => {
+                        setNewPassword(e.target.value);
+                        if (accountActionError) setAccountActionError(null);
+                      }}
+                      placeholder="Mínimo de 6 caracteres"
+                      className="min-h-11 w-full rounded-sm border-2 border-line bg-surface px-3 py-2 text-sm text-ink"
+                    />
+                  </div>
+
+                  <div className="grid gap-1">
+                    <label
+                      htmlFor="account-confirm-password"
+                      className="text-xs font-semibold"
+                    >
+                      Confirmar nova senha
+                    </label>
+                    <input
+                      id="account-confirm-password"
+                      type="password"
+                      autoComplete="new-password"
+                      value={confirmNewPassword}
+                      onChange={(e) => {
+                        setConfirmNewPassword(e.target.value);
+                        if (accountActionError) setAccountActionError(null);
+                      }}
+                      className="min-h-11 w-full rounded-sm border-2 border-line bg-surface px-3 py-2 text-sm text-ink"
+                    />
+                  </div>
+                </div>
+
+                {accountActionError && (
+                  <p
+                    role="alert"
+                    className="rounded-sm border-2 border-line bg-surface px-3 py-2 text-sm font-semibold"
+                  >
+                    {accountActionError}
+                  </p>
+                )}
+
+                <div className="flex flex-wrap justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setActiveAccountPanel("none")}
+                    className="min-h-11 rounded-sm border-2 border-line bg-surface px-3 py-1.5 text-sm font-semibold hover:bg-surface-strong"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isSubmittingAccountAction}
+                    className="min-h-11 rounded-sm border-2 border-line bg-accent px-4 py-1.5 font-display text-sm font-bold text-accent-ink hover:opacity-95 disabled:opacity-60"
+                  >
+                    {isSubmittingAccountAction ? "Salvando..." : "Salvar nova senha"}
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {activeAccountPanel === "delete" && (
+              <form
+                onSubmit={(e) => void handleDeleteAccountSubmit(e)}
+                className="grid gap-3 rounded-sm border-2 border-line bg-paper p-4"
+              >
+                <div className="grid gap-0.5">
+                  <h3 className="font-display text-base font-bold">
+                    Excluir conta permanentemente
+                  </h3>
+                  <p className="text-xs text-ink-soft">
+                    Esta ação remove permanentemente sua conta, todo o histórico sincronizado e suas sessões ativas.
+                  </p>
+                </div>
+
+                <div className="grid gap-1 sm:max-w-sm">
+                  <label
+                    htmlFor="account-delete-password"
+                    className="text-xs font-semibold"
+                  >
+                    Confirme com sua senha atual
+                  </label>
+                  <input
+                    id="account-delete-password"
+                    type="password"
+                    autoComplete="current-password"
+                    value={deletePassword}
+                    onChange={(e) => {
+                      setDeletePassword(e.target.value);
+                      if (accountActionError) setAccountActionError(null);
+                    }}
+                    className="min-h-11 w-full rounded-sm border-2 border-line bg-surface px-3 py-2 text-sm text-ink"
+                  />
+                </div>
+
+                {accountActionError && (
+                  <p
+                    role="alert"
+                    className="rounded-sm border-2 border-line bg-surface px-3 py-2 text-sm font-semibold"
+                  >
+                    {accountActionError}
+                  </p>
+                )}
+
+                <div className="flex flex-wrap justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setActiveAccountPanel("none")}
+                    className="min-h-11 rounded-sm border-2 border-line bg-surface px-3 py-1.5 text-sm font-semibold hover:bg-surface-strong"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isSubmittingAccountAction}
+                    className="min-h-11 rounded-sm border-2 border-line bg-accent px-4 py-1.5 font-display text-sm font-bold text-accent-ink hover:opacity-95 disabled:opacity-60"
+                  >
+                    {isSubmittingAccountAction
+                      ? "Excluindo..."
+                      : "Confirmar exclusão da conta"}
+                  </button>
+                </div>
+              </form>
+            )}
 
             {authError && (
               <p
@@ -143,6 +428,16 @@ export default function ProfilePage() {
           </div>
         ) : (
           <div className="grid gap-4">
+            {accountNotice && (
+              <p
+                role="status"
+                aria-live="polite"
+                className="rounded-sm border-2 border-line bg-paper px-3 py-2 text-sm font-semibold"
+              >
+                {accountNotice}
+              </p>
+            )}
+
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="grid gap-0.5">
                 <h2 id="account-title" className="font-display text-lg font-bold">
@@ -203,6 +498,7 @@ export default function ProfilePage() {
                   onChange={(e) => {
                     setUsername(e.target.value);
                     if (localValidation) setLocalValidation(null);
+                    if (accountNotice) setAccountNotice(null);
                     if (authError) clearAuthError();
                   }}
                   placeholder="ex.: capablanca"
@@ -224,6 +520,7 @@ export default function ProfilePage() {
                   onChange={(e) => {
                     setPassword(e.target.value);
                     if (localValidation) setLocalValidation(null);
+                    if (accountNotice) setAccountNotice(null);
                     if (authError) clearAuthError();
                   }}
                   placeholder="Mínimo de 6 caracteres"
@@ -320,6 +617,10 @@ export default function ProfilePage() {
         </h2>
         <MatchHistoryList
           matches={matches}
+          totalCount={user ? stats.totalGames : undefined}
+          hasMore={Boolean(user && hasMoreMatches)}
+          isLoadingMore={isLoadingMoreMatches}
+          onLoadMore={user ? () => void loadMoreMatches() : undefined}
           onReview={handleReview}
           onDelete={removeMatch}
           onClearAll={matches.length > 0 ? clearAllMatches : undefined}

@@ -320,6 +320,12 @@ describe("AuthProvider & API sync (#23)", () => {
           { status: 200, headers: { "Content-Type": "application/json" } },
         );
       }
+      if (url.endsWith("/api/auth/logout") && method === "POST") {
+        return new Response(JSON.stringify({ status: "ok" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
       throw new Error(`Unexpected request: ${method} ${url}`);
     });
 
@@ -795,5 +801,197 @@ describe("AuthProvider & API sync (#23)", () => {
     });
     expect(result.current.stats.totalGames).toBe(150);
     expect(result.current.stats.wins).toBe(90);
+  });
+
+  it("never stores JWT in localStorage and refreshes via HttpOnly cookie on reload and 401 expiry (#38)", async () => {
+    const emptyStats = {
+      totalGames: 0,
+      ratedGames: 0,
+      wins: 0,
+      draws: 0,
+      losses: 0,
+      winRate: 0,
+      averageAccuracy: null,
+      reviewedGames: 0,
+    };
+
+    // Simulate page reload with only persisted user metadata (no JWT token in localStorage)
+    window.localStorage.setItem(
+      "open-chess:auth-session",
+      JSON.stringify({
+        user: {
+          id: "u-refresh",
+          username: "Alekhine",
+          createdAt: "2026-12-04T10:00:00Z",
+          stats: emptyStats,
+        },
+      }),
+    );
+
+    let refreshCount = 0;
+    let createCalls = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      const authHeader = (init?.headers as Record<string, string> | undefined)?.Authorization ?? "";
+
+      expect(init?.credentials).toBe("include");
+
+      if (url.endsWith("/api/auth/refresh") && method === "POST") {
+        refreshCount += 1;
+        return new Response(
+          JSON.stringify({
+            token: `fresh-jwt-${refreshCount}`,
+            user: {
+              id: "u-refresh",
+              username: "Alekhine",
+              createdAt: "2026-12-04T10:00:00Z",
+              stats: emptyStats,
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      if (url.endsWith("/api/matches/sync") && method === "POST") {
+        expect(authHeader).toBe("Bearer fresh-jwt-1");
+        return new Response(
+          JSON.stringify({ matches: [], stats: emptyStats, nextCursor: null, hasMore: false }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      if (url.endsWith("/api/matches") && method === "POST") {
+        createCalls += 1;
+        if (createCalls === 1) {
+          // Simulate short-lived access token expiring mid-session
+          expect(authHeader).toBe("Bearer fresh-jwt-1");
+          return new Response(JSON.stringify({ error: "Sessão inválida ou expirada." }), {
+            status: 401,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        expect(authHeader).toBe("Bearer fresh-jwt-2");
+        return new Response(
+          JSON.stringify({
+            match: JSON.parse(String(init?.body)),
+            stats: { ...emptyStats, totalGames: 1, ratedGames: 1, wins: 1, winRate: 100 },
+          }),
+          { status: 201, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      throw new Error(`Unexpected request: ${method} ${url}`);
+    });
+
+    const api = createApiClient({ baseUrl: "http://localhost:8080", fetchFn: fetchMock });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <AuthProvider apiClient={api}>{children}</AuthProvider>
+    );
+    const { result } = renderHook(() => useAuth(), { wrapper });
+
+    await waitFor(() => {
+      expect(result.current.syncStatus).toBe("synced");
+    });
+
+    expect(refreshCount).toBe(1);
+    expect(result.current.token).toBe("fresh-jwt-1");
+    const storedRaw = window.localStorage.getItem("open-chess:auth-session");
+    expect(storedRaw).toBeTruthy();
+    expect(storedRaw).not.toContain("fresh-jwt-1");
+
+    // Record match when access token expires -> auto-refreshes and retries transparently
+    act(() => {
+      result.current.recordMatch(sampleMatch("after-expiry-m1"));
+    });
+
+    await waitFor(() => {
+      expect(result.current.syncStatus).toBe("synced");
+      expect(result.current.token).toBe("fresh-jwt-2");
+    });
+    expect(refreshCount).toBe(2);
+    expect(createCalls).toBe(2);
+    expect(result.current.stats.totalGames).toBe(1);
+  });
+
+  it("paginates match history beyond 100 matches via loadMoreMatches (#38)", async () => {
+    const totalStats = {
+      totalGames: 105,
+      ratedGames: 105,
+      wins: 105,
+      draws: 0,
+      losses: 0,
+      winRate: 100,
+      averageAccuracy: 91.2,
+      reviewedGames: 105,
+    };
+    const page1 = Array.from({ length: 100 }, (_, i) => sampleMatch(`p1-${i}`));
+    const page2 = Array.from({ length: 5 }, (_, i) => sampleMatch(`p2-${i}`));
+
+    window.localStorage.setItem(
+      "open-chess:auth-session",
+      JSON.stringify({
+        token: "jwt-page",
+        user: {
+          id: "u-page",
+          username: "Anand",
+          createdAt: "2026-12-04T10:00:00Z",
+          stats: totalStats,
+        },
+      }),
+    );
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+
+      if (url.endsWith("/api/matches/sync") && method === "POST") {
+        return new Response(
+          JSON.stringify({
+            matches: page1,
+            stats: totalStats,
+            nextCursor: "cursor-page-2",
+            hasMore: true,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      if (url.includes("/api/matches?") && method === "GET") {
+        expect(url).toContain("cursor=cursor-page-2");
+        return new Response(
+          JSON.stringify({
+            matches: page2,
+            stats: totalStats,
+            nextCursor: null,
+            hasMore: false,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      throw new Error(`Unexpected request: ${method} ${url}`);
+    });
+
+    const api = createApiClient({ baseUrl: "http://localhost:8080", fetchFn: fetchMock });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <AuthProvider apiClient={api}>{children}</AuthProvider>
+    );
+    const { result } = renderHook(() => useAuth(), { wrapper });
+
+    await waitFor(() => {
+      expect(result.current.syncStatus).toBe("synced");
+    });
+    expect(result.current.matches).toHaveLength(100);
+    expect(result.current.hasMoreMatches).toBe(true);
+
+    await act(async () => {
+      await result.current.loadMoreMatches();
+    });
+
+    expect(result.current.matches).toHaveLength(105);
+    expect(result.current.hasMoreMatches).toBe(false);
+    // localStorage cache remains capped at 100 while in-memory list holds all 105
+    expect(readMatchHistory()).toHaveLength(100);
   });
 });

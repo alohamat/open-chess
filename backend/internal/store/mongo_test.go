@@ -2,6 +2,8 @@ package store
 
 import (
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -97,5 +99,63 @@ func TestBuildSyncWriteModels_UpsertAndAccuracyPreservation(t *testing.T) {
 		if i == 1 && !hasAcc {
 			t.Fatalf("model 1: expected accuracy present in $set when non-nil")
 		}
+	}
+}
+
+func TestKeyedMutex_SerializesSameKeyAndReleasesEntries(t *testing.T) {
+	km := newKeyedMutex()
+	var active atomic.Int32
+	var maxConcurrent atomic.Int32
+
+	var wg sync.WaitGroup
+	for range 20 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			unlock := km.lock("same-user")
+			defer unlock()
+			cur := active.Add(1)
+			for {
+				prev := maxConcurrent.Load()
+				if cur <= prev || maxConcurrent.CompareAndSwap(prev, cur) {
+					break
+				}
+			}
+			time.Sleep(time.Millisecond)
+			active.Add(-1)
+		}()
+	}
+	wg.Wait()
+
+	if maxConcurrent.Load() != 1 {
+		t.Fatalf("expected keyedMutex to serialize same-key callers (maxConcurrent=1), got %d", maxConcurrent.Load())
+	}
+
+	km.mu.Lock()
+	remaining := len(km.locks)
+	km.mu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("expected keyedMutex map to clean up after all unlocks, got %d entries", remaining)
+	}
+}
+
+func TestBuildMatchesPaginationFilter(t *testing.T) {
+	oid := bson.NewObjectID()
+	ts := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+
+	noCursor := buildMatchesPaginationFilter(oid, nil)
+	if len(noCursor) != 1 || noCursor["userId"] != oid {
+		t.Fatalf("unexpected filter without cursor: %+v", noCursor)
+	}
+
+	withFullCursor := buildMatchesPaginationFilter(oid, &model.MatchCursor{PlayedAt: ts, ID: "match-42"})
+	orClauses, ok := withFullCursor["$or"].(bson.A)
+	if !ok || len(orClauses) != 2 {
+		t.Fatalf("expected $or with 2 clauses for full cursor, got %+v", withFullCursor)
+	}
+
+	withTimestampOnly := buildMatchesPaginationFilter(oid, &model.MatchCursor{PlayedAt: ts})
+	if _, ok := withTimestampOnly["playedAt"]; !ok {
+		t.Fatalf("expected playedAt $lt filter for timestamp-only cursor, got %+v", withTimestampOnly)
 	}
 }

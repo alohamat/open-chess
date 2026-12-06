@@ -61,9 +61,12 @@ func main() {
 
 	tokens := auth.NewTokenManager(cfg.JWTSecret, cfg.JWTTTL)
 	handler := httpapi.NewHandlerWithOptions(dataStore, tokens, httpapi.Options{
-		CORSOrigins: cfg.CORSOrigins,
-		Logger:      logger,
-		TrustProxy:  cfg.TrustProxy,
+		CORSOrigins:      cfg.CORSOrigins,
+		Logger:           logger,
+		TrustProxy:       cfg.TrustProxy,
+		TrustedProxyHops: cfg.TrustedProxyHops,
+		CookieSecure:     cfg.CookieSecure,
+		RefreshTTL:       cfg.RefreshTTL,
 	})
 
 	srv := &http.Server{

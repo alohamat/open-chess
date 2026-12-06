@@ -1,6 +1,8 @@
 package model
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"regexp"
 	"strings"
@@ -81,13 +83,72 @@ type MatchInput struct {
 	PGN           string         `json:"pgn"`
 }
 
+type RefreshToken struct {
+	ID             string     `json:"id"`
+	UserID         string     `json:"userId"`
+	TokenHash      string     `json:"-"`
+	FamilyID       string     `json:"familyId"`
+	ExpiresAt      time.Time  `json:"expiresAt"`
+	RevokedAt      *time.Time `json:"revokedAt,omitempty"`
+	ReplacedByHash string     `json:"-"`
+	CreatedAt      time.Time  `json:"createdAt"`
+}
+
+type MatchCursor struct {
+	PlayedAt time.Time `json:"playedAt"`
+	ID       string    `json:"id,omitempty"`
+}
+
+func EncodeMatchCursor(playedAt time.Time, id string) string {
+	payload, err := json.Marshal(MatchCursor{
+		PlayedAt: playedAt.UTC(),
+		ID:       id,
+	})
+	if err != nil {
+		return ""
+	}
+	return base64.RawURLEncoding.EncodeToString(payload)
+}
+
+func DecodeMatchCursor(raw string) (MatchCursor, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return MatchCursor{}, errors.New("Cursor de paginação vazio.")
+	}
+
+	if decoded, err := base64.RawURLEncoding.DecodeString(trimmed); err == nil {
+		var cur MatchCursor
+		if jsonErr := json.Unmarshal(decoded, &cur); jsonErr == nil && !cur.PlayedAt.IsZero() {
+			cur.PlayedAt = cur.PlayedAt.UTC()
+			cur.ID = strings.TrimSpace(cur.ID)
+			return cur, nil
+		}
+	}
+
+	parsed, err := time.Parse(time.RFC3339Nano, trimmed)
+	if err != nil {
+		parsed, err = time.Parse(time.RFC3339, trimmed)
+	}
+	if err != nil {
+		return MatchCursor{}, errors.New("Cursor de paginação inválido.")
+	}
+	return MatchCursor{PlayedAt: parsed.UTC()}, nil
+}
+
+func ValidatePassword(password string) error {
+	if len(password) < 6 || len(password) > 72 {
+		return errors.New("A senha deve ter entre 6 e 72 caracteres.")
+	}
+	return nil
+}
+
 func ValidateCredentials(username, password string) (string, error) {
 	trimmed := strings.TrimSpace(username)
 	if !usernameRegex.MatchString(trimmed) {
 		return "", errors.New("O nome de usuário deve ter entre 3 e 24 caracteres (letras, números, _ ou -).")
 	}
-	if len(password) < 6 || len(password) > 72 {
-		return "", errors.New("A senha deve ter entre 6 e 72 caracteres.")
+	if err := ValidatePassword(password); err != nil {
+		return "", err
 	}
 	return trimmed, nil
 }

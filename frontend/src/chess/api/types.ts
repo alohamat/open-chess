@@ -1,4 +1,4 @@
-import type { PlayerStats } from "../matchHistory";
+import type { PlayerStats, SavedMatch } from "../matchHistory";
 
 export const AUTH_SESSION_STORAGE_KEY = "open-chess:auth-session";
 
@@ -15,4 +15,20 @@ export interface AuthUser {
 export interface AuthSession {
   token: string;
   user: AuthUser;
+}
+
+export interface StoredAuthSession {
+  user: AuthUser;
+}
+
+export interface MatchPageResponse {
+  matches: SavedMatch[];
+  stats: PlayerStats;
+  nextCursor?: string | null;
+  hasMore?: boolean;
+}
+
+export interface AccountActionResult {
+  ok: boolean;
+  error?: string;
 }

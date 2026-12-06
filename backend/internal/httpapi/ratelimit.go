@@ -16,6 +16,8 @@ type RateLimitConfig struct {
 	LoginIPMax      int
 	LoginAccountMax int
 	RegisterIPMax   int
+	RefreshIPMax    int
+	WriteUserMax    int
 	Window          time.Duration
 }
 
@@ -24,6 +26,8 @@ func DefaultRateLimitConfig() RateLimitConfig {
 		LoginIPMax:      20,
 		LoginAccountMax: 10,
 		RegisterIPMax:   10,
+		RefreshIPMax:    30,
+		WriteUserMax:    60,
 		Window:          time.Minute,
 	}
 }
@@ -120,15 +124,32 @@ func (l *slidingWindowLimiter) evictOldestLocked() {
 	}
 }
 
-func clientIP(r *http.Request, trustProxy bool) string {
+// clientIP extracts the client IP address. When trustProxy is enabled, it picks
+// the rightmost untrusted hop from X-Forwarded-For using trustedProxyHops (default 1),
+// preventing clients from spoofing the leftmost X-Forwarded-For entry.
+func clientIP(r *http.Request, trustProxy bool, trustedProxyHops int) string {
 	if trustProxy {
-		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-			for _, part := range strings.Split(xff, ",") {
+		if trustedProxyHops < 1 {
+			trustedProxyHops = 1
+		}
+		var forwardedIPs []string
+		for _, headerVal := range r.Header.Values("X-Forwarded-For") {
+			for _, part := range strings.Split(headerVal, ",") {
 				candidate := strings.TrimSpace(part)
+				if candidate == "" {
+					continue
+				}
 				if ip := net.ParseIP(candidate); ip != nil {
-					return ip.String()
+					forwardedIPs = append(forwardedIPs, ip.String())
 				}
 			}
+		}
+		if len(forwardedIPs) > 0 {
+			idx := len(forwardedIPs) - trustedProxyHops
+			if idx < 0 {
+				idx = 0
+			}
+			return forwardedIPs[idx]
 		}
 		if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
 			if ip := net.ParseIP(xri); ip != nil {

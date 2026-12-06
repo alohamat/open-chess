@@ -1,6 +1,10 @@
 package auth
 
 import (
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"time"
@@ -9,10 +13,21 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
+const (
+	DefaultAccessTokenTTL = 15 * time.Minute
+	refreshTokenByteLen   = 32
+)
+
 type Claims struct {
-	UserID   string `json:"sub"`
 	Username string `json:"username"`
 	jwt.RegisteredClaims
+}
+
+func (c *Claims) UserID() string {
+	if c == nil {
+		return ""
+	}
+	return c.Subject
 }
 
 type TokenManager struct {
@@ -22,7 +37,7 @@ type TokenManager struct {
 
 func NewTokenManager(secret string, ttl time.Duration) *TokenManager {
 	if ttl <= 0 {
-		ttl = 30 * 24 * time.Hour
+		ttl = DefaultAccessTokenTTL
 	}
 	return &TokenManager{
 		secret: []byte(secret),
@@ -65,10 +80,22 @@ func DummyPasswordHashCost() (int, error) {
 	return bcrypt.Cost(dummyPasswordHash)
 }
 
+func GenerateOpaqueToken() (string, error) {
+	buf := make([]byte, refreshTokenByteLen)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(buf), nil
+}
+
+func HashToken(rawToken string) string {
+	sum := sha256.Sum256([]byte(rawToken))
+	return hex.EncodeToString(sum[:])
+}
+
 func (tm *TokenManager) IssueToken(userID, username string) (string, error) {
 	now := time.Now().UTC()
 	claims := Claims{
-		UserID:   userID,
 		Username: username,
 		RegisteredClaims: jwt.RegisteredClaims{
 			Subject:   userID,
@@ -94,7 +121,7 @@ func (tm *TokenManager) ParseToken(tokenString string) (*Claims, error) {
 		return nil, err
 	}
 	claims, ok := parsed.Claims.(*Claims)
-	if !ok || !parsed.Valid || claims.UserID == "" {
+	if !ok || !parsed.Valid || claims.Subject == "" {
 		return nil, errors.New("token inválido")
 	}
 	return claims, nil

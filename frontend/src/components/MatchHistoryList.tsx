@@ -3,6 +3,10 @@ import { downloadPgnFile } from "../chess/pgn";
 
 interface MatchHistoryListProps {
   matches: SavedMatch[];
+  totalCount?: number;
+  hasMore?: boolean;
+  isLoadingMore?: boolean;
+  onLoadMore?: () => void;
   onReview: (match: SavedMatch) => void;
   onDelete: (id: string) => void;
   onClearAll?: () => void;
@@ -28,6 +32,10 @@ function formatDatePtBr(iso: string): string {
 
 export default function MatchHistoryList({
   matches,
+  totalCount,
+  hasMore = false,
+  isLoadingMore = false,
+  onLoadMore,
   onReview,
   onDelete,
   onClearAll,
@@ -40,12 +48,15 @@ export default function MatchHistoryList({
     );
   }
 
+  const countLabel =
+    totalCount !== undefined && totalCount > matches.length
+      ? `Exibindo ${matches.length} de ${totalCount} partidas`
+      : `${matches.length} ${matches.length === 1 ? "partida salva" : "partidas salvas"}`;
+
   return (
     <div className="grid gap-3">
       <div className="flex items-center justify-between gap-2">
-        <p className="text-sm text-ink-soft">
-          {matches.length} {matches.length === 1 ? "partida salva" : "partidas salvas"}
-        </p>
+        <p className="text-sm text-ink-soft">{countLabel}</p>
         {onClearAll && (
           <button
             type="button"
@@ -126,6 +137,19 @@ export default function MatchHistoryList({
           );
         })}
       </ul>
+
+      {hasMore && onLoadMore && (
+        <div className="flex justify-center pt-1">
+          <button
+            type="button"
+            onClick={onLoadMore}
+            disabled={isLoadingMore}
+            className="min-h-11 rounded-sm border-2 border-line bg-paper px-4 py-2 text-sm font-semibold hover:bg-surface-strong active:translate-y-px disabled:opacity-60"
+          >
+            {isLoadingMore ? "Carregando..." : "Carregar mais partidas"}
+          </button>
+        </div>
+      )}
     </div>
   );
 }

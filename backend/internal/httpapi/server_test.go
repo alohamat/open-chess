@@ -2,9 +2,12 @@ package httpapi_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 	"time"
 
@@ -305,4 +308,221 @@ func TestHTTPAPI_DeletedOrUnknownUserReturns401(t *testing.T) {
 		t.Fatalf("expected 401 on DELETE /api/matches for missing user, got %d", clearResp.StatusCode)
 	}
 	clearResp.Body.Close()
+}
+
+func TestHTTPAPI_AccountLifecycle_ChangePasswordAndDeleteAccount(t *testing.T) {
+	mem := store.NewMemoryStore()
+	tokens := auth.NewTokenManager("test-secret", 15*time.Minute)
+	srv := httptest.NewServer(httpapi.NewHandler(mem, tokens, []string{"http://localhost:5173"}))
+	defer srv.Close()
+
+	client := srv.Client()
+	token, cookie1 := registerUserWithCookieForTest(t, client, srv.URL, "LifecycleUser", "initialPass1")
+
+	// Wrong current password returns 403
+	wrongPwResp := doJSON(t, client, http.MethodPatch, srv.URL+"/api/me/password", token, map[string]string{
+		"currentPassword": "not-the-password",
+		"newPassword":     "updatedPass2",
+	})
+	wrongPwResp.Body.Close()
+	if wrongPwResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for wrong current password, got %d", wrongPwResp.StatusCode)
+	}
+
+	// Valid password change updates hash and revokes existing refresh tokens
+	changePwResp := doJSON(t, client, http.MethodPatch, srv.URL+"/api/me/password", token, map[string]string{
+		"currentPassword": "initialPass1",
+		"newPassword":     "updatedPass2",
+	})
+	changePwResp.Body.Close()
+	if changePwResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on password change, got %d", changePwResp.StatusCode)
+	}
+
+	// Previously issued refresh cookie must now be rejected
+	refreshReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/auth/refresh", nil)
+	refreshReq.Header.Set("Origin", "http://localhost:5173")
+	refreshReq.AddCookie(cookie1)
+	refreshResp, err := client.Do(refreshReq)
+	if err != nil {
+		t.Fatalf("refresh after password change: %v", err)
+	}
+	refreshResp.Body.Close()
+	if refreshResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 refresh after password change revoked tokens, got %d", refreshResp.StatusCode)
+	}
+
+	// Old password fails login; new password succeeds
+	oldLogin := doJSON(t, client, http.MethodPost, srv.URL+"/api/auth/login", "", map[string]string{
+		"username": "LifecycleUser",
+		"password": "initialPass1",
+	})
+	oldLogin.Body.Close()
+	if oldLogin.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 login with old password, got %d", oldLogin.StatusCode)
+	}
+
+	newLogin := doJSON(t, client, http.MethodPost, srv.URL+"/api/auth/login", "", map[string]string{
+		"username": "LifecycleUser",
+		"password": "updatedPass2",
+	})
+	if newLogin.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 login with new password, got %d", newLogin.StatusCode)
+	}
+	var loginPayload struct {
+		Token string `json:"token"`
+	}
+	_ = json.NewDecoder(newLogin.Body).Decode(&loginPayload)
+	var cookie2 *http.Cookie
+	for _, c := range newLogin.Cookies() {
+		if c.Name == httpapi.RefreshCookieName {
+			cookie2 = c
+		}
+	}
+	newLogin.Body.Close()
+
+	// Add a match, then delete account with wrong password (403) and correct password (200)
+	addMatch := doJSON(t, client, http.MethodPost, srv.URL+"/api/matches", loginPayload.Token, sampleMatchBody("del-acct-m1", "2026-12-06T12:00:00Z"))
+	addMatch.Body.Close()
+	if addMatch.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 match before account delete, got %d", addMatch.StatusCode)
+	}
+
+	badDel := doJSON(t, client, http.MethodDelete, srv.URL+"/api/me", loginPayload.Token, map[string]string{
+		"password": "wrong-password",
+	})
+	badDel.Body.Close()
+	if badDel.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 delete account with wrong password, got %d", badDel.StatusCode)
+	}
+
+	delAcct := doJSON(t, client, http.MethodDelete, srv.URL+"/api/me", loginPayload.Token, map[string]string{
+		"password": "updatedPass2",
+	})
+	delAcct.Body.Close()
+	if delAcct.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 delete account, got %d", delAcct.StatusCode)
+	}
+
+	meAfter := doJSON(t, client, http.MethodGet, srv.URL+"/api/me", loginPayload.Token, nil)
+	meAfter.Body.Close()
+	if meAfter.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 /api/me after account deletion, got %d", meAfter.StatusCode)
+	}
+
+	refreshAfterDelReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/auth/refresh", nil)
+	refreshAfterDelReq.Header.Set("Origin", "http://localhost:5173")
+	refreshAfterDelReq.AddCookie(cookie2)
+	refreshAfterDelResp, _ := client.Do(refreshAfterDelReq)
+	refreshAfterDelResp.Body.Close()
+	if refreshAfterDelResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 refresh after account deletion, got %d", refreshAfterDelResp.StatusCode)
+	}
+}
+
+func TestHTTPAPI_MatchHistoryPaginationBeyond100(t *testing.T) {
+	mem := store.NewMemoryStore()
+	tokens := auth.NewTokenManager("test-secret", time.Hour)
+	srv := httptest.NewServer(httpapi.NewHandler(mem, tokens, []string{"http://localhost:5173"}))
+	defer srv.Close()
+
+	client := srv.Client()
+	token := registerUserForTest(t, client, srv.URL, "ProlificPlayer", "password123")
+	user, err := mem.GetUserByUsername(context.Background(), "ProlificPlayer")
+	if err != nil {
+		t.Fatalf("get user: %v", err)
+	}
+
+	// Seed 125 matches directly in store (including intentional timestamp ties!)
+	baseTime := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	for i := range 125 {
+		// Group every 5 matches onto the same timestamp to verify tie-breaker cursor stability
+		playedAt := baseTime.Add(time.Duration(i/5) * time.Minute)
+		m := model.Match{
+			ID:            fmt.Sprintf("match-%03d", i),
+			UserID:        user.ID,
+			PlayedAt:      playedAt,
+			Mode:          model.ModeBot,
+			OpponentLabel: "Stockfish",
+			PlayerColor:   "w",
+			WhiteName:     "ProlificPlayer",
+			BlackName:     "Stockfish",
+			Result:        "1-0",
+			ResultReason:  "Xeque-mate",
+			TimeControl:   "5+0",
+			MovesCount:    12,
+			PGN:           "1. e4 e5 1-0",
+		}
+		if _, _, err := mem.UpsertMatch(context.Background(), m); err != nil {
+			t.Fatalf("seed match %d: %v", i, err)
+		}
+	}
+
+	// Page 1 (default limit 100)
+	p1Resp := doJSON(t, client, http.MethodGet, srv.URL+"/api/matches", token, nil)
+	if p1Resp.StatusCode != http.StatusOK {
+		t.Fatalf("page 1: expected 200, got %d", p1Resp.StatusCode)
+	}
+	var page1 struct {
+		Matches    []model.Match     `json:"matches"`
+		Stats      model.PlayerStats `json:"stats"`
+		NextCursor *string           `json:"nextCursor"`
+		HasMore    bool              `json:"hasMore"`
+	}
+	if err := json.NewDecoder(p1Resp.Body).Decode(&page1); err != nil {
+		t.Fatalf("decode page 1: %v", err)
+	}
+	p1Resp.Body.Close()
+
+	if len(page1.Matches) != 100 || !page1.HasMore || page1.NextCursor == nil || *page1.NextCursor == "" {
+		t.Fatalf("unexpected page 1: len=%d hasMore=%v cursor=%v", len(page1.Matches), page1.HasMore, page1.NextCursor)
+	}
+	if page1.Stats.TotalGames != 125 {
+		t.Fatalf("expected TotalGames=125 across full history, got %d", page1.Stats.TotalGames)
+	}
+
+	// Page 2 using cursor + explicit limit=50
+	p2URL := srv.URL + "/api/matches?limit=50&cursor=" + url.QueryEscape(*page1.NextCursor)
+	p2Resp := doJSON(t, client, http.MethodGet, p2URL, token, nil)
+	if p2Resp.StatusCode != http.StatusOK {
+		t.Fatalf("page 2: expected 200, got %d", p2Resp.StatusCode)
+	}
+	var page2 struct {
+		Matches    []model.Match     `json:"matches"`
+		Stats      model.PlayerStats `json:"stats"`
+		NextCursor *string           `json:"nextCursor"`
+		HasMore    bool              `json:"hasMore"`
+	}
+	if err := json.NewDecoder(p2Resp.Body).Decode(&page2); err != nil {
+		t.Fatalf("decode page 2: %v", err)
+	}
+	p2Resp.Body.Close()
+
+	if len(page2.Matches) != 25 || page2.HasMore || page2.NextCursor != nil {
+		t.Fatalf("unexpected page 2: len=%d hasMore=%v cursor=%v", len(page2.Matches), page2.HasMore, page2.NextCursor)
+	}
+
+	seen := make(map[string]bool, 125)
+	for _, m := range append(page1.Matches, page2.Matches...) {
+		if seen[m.ID] {
+			t.Fatalf("duplicate match across pages: %s", m.ID)
+		}
+		seen[m.ID] = true
+	}
+	if len(seen) != 125 {
+		t.Fatalf("expected 125 unique matches across pages, got %d", len(seen))
+	}
+
+	// Validation: invalid limit and invalid cursor return 400
+	badLimit := doJSON(t, client, http.MethodGet, srv.URL+"/api/matches?limit=999", token, nil)
+	badLimit.Body.Close()
+	if badLimit.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for limit=999, got %d", badLimit.StatusCode)
+	}
+
+	badCursor := doJSON(t, client, http.MethodGet, srv.URL+"/api/matches?before=not-a-cursor", token, nil)
+	badCursor.Body.Close()
+	if badCursor.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid before cursor, got %d", badCursor.StatusCode)
+	}
 }

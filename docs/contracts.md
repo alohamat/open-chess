@@ -3,19 +3,21 @@
 ## System Overview
 **open-chess** combines a browser-first React frontend (`frontend/`) with a Go + MongoDB REST backend (`backend/`). Chess rules, Stockfish WASM evaluation, and P2P gameplay run on the client, while player accounts, match history, and aggregated statistics persist in MongoDB with automatic `localStorage` offline fallback.
 
-## Backend REST & MongoDB Contracts (Issue #23)
+## Backend REST & MongoDB Contracts (Issues #23 & #38)
 
 ### Authentication & Session
 - **Auth Mechanism**: `username` (`3..24` chars `[a-zA-Z0-9_-]`, case-insensitive uniqueness) + `password` (`6..72` chars, hashed with `bcrypt`).
 - **Fail-Closed Secret Policy**: Outside local dev environments (`APP_ENV` not in `development`/`dev`/`local`/`test`), the backend refuses to start if `JWT_SECRET` is unset, matches the default dev/example placeholder, or is shorter than 32 characters.
-- **Token**: Stateless `HS256` JWT sent via `Authorization: Bearer <token>` (configurable via `JWT_TTL`, default 30 days, claims `sub = userId`, `username`).
-- **Timing Attack & Brute-Force Protection**:
+- **Short-Lived Access Token + Rotating `HttpOnly` Refresh Cookies**:
+  - **Access Token**: Short-lived `HS256` JWT sent via `Authorization: Bearer <token>` (configurable via `JWT_TTL`, default `15m`, standard `sub = userId` via `jwt.RegisteredClaims.Subject` + `username`). Held strictly in browser memory (never persisted to `localStorage`).
+  - **Refresh Cookie**: Rotating opaque 256-bit random token stored in an `HttpOnly; SameSite=Lax` cookie named `open_chess_refresh` scoped to `Path=/api/auth` (configurable via `REFRESH_TTL`, default `720h` / 30 days). `Secure` is enabled automatically in production (`COOKIE_SECURE` defaults to `true` outside local dev) and whenever the request arrives over HTTPS (`r.TLS != nil` or `X-Forwarded-Proto: https` when `TRUST_PROXY=true`).
+  - **Server-Side Persistence & Replay Detection**: Only SHA-256 hashes (`tokenHash`) are stored in MongoDB `refresh_tokens` with a TTL index on `expiresAt`, `familyId`, `revokedAt`, and `replacedByHash`. Every `POST /api/auth/refresh` atomically rotates the token; replaying an already-revoked token invalidates the entire `familyId` and returns `401 Unauthorized`.
+  - **CORS & CSRF Protection**: `Access-Control-Allow-Credentials: true` is emitted only for explicitly allowlisted `CORS_ORIGINS` (wildcard `*` origins are rejected in both config validation and HTTP middleware). Cookie-authenticated endpoints (`POST /api/auth/refresh`, `POST /api/auth/logout`) enforce `Origin` / `Referer` allowlist or same-origin verification and `Sec-Fetch-Site` checks, returning `403 Forbidden` on untrusted or missing origins.
+- **Timing Attack, Brute-Force & Write Flood Protection**:
   - `POST /api/auth/login` executes a dummy `bcrypt` comparison at `bcrypt.DefaultCost` when the username does not exist so unknown-account latency matches invalid-password latency.
-  - Sliding-window rate limiting enforces per-IP limits on `POST /api/auth/register` (10 req/min) and `POST /api/auth/login` (20 req/min), plus per-account limits on `POST /api/auth/login` (10 req/min, case-insensitive username). Exceeded requests return `429 Too Many Requests` with `Retry-After`. `X-Forwarded-For`/`X-Real-IP` are only honored when `TRUST_PROXY=true`.
-- **Client Session Key (`localStorage`)**: `open-chess:auth-session` storing `{ token, user }`.
-- **Session Storage Security Evaluation (`localStorage` vs `HttpOnly` Cookies)**:
-  - *Current state*: Stateless Bearer JWT in `localStorage` avoids CSRF exposure and works with zero-config cross-origin/offline dev setups, but remains readable by JavaScript if an XSS vulnerability is ever introduced, and tokens cannot be revoked server-side before `JWT_TTL`.
-  - *Recommended production evolution (follow-up)*: Migrate to short-lived access tokens (`15m`) + rotating `HttpOnly; Secure; SameSite=Lax` refresh cookies backed by a MongoDB `refresh_tokens` collection (hashed token IDs with `revokedAt` and TTL index), paired with `POST /api/auth/refresh`, `POST /api/auth/logout` revocation, `Access-Control-Allow-Credentials: true` (rejecting wildcard `*` origins), and CSRF double-submit or `Origin` verification on state-changing endpoints. In the interim, operators can tighten `JWT_TTL` immediately via environment configuration.
+  - Sliding-window rate limiting enforces per-IP limits on `POST /api/auth/register` (10 req/min), `POST /api/auth/login` (20 req/min), and `POST /api/auth/refresh` (30 req/min), per-account limits on `POST /api/auth/login` (10 req/min, case-insensitive username), and per-user limits on authenticated write endpoints (`POST /api/matches`, `POST /api/matches/sync`, `PATCH /api/matches/{id}/accuracy`, `DELETE /api/matches*`, `PATCH /api/me/password`, `DELETE /api/me`; 60 req/min). Exceeded requests return `429 Too Many Requests` with `Retry-After`.
+  - **Proxy-Safe Client IP Extraction**: `X-Forwarded-For` / `X-Real-IP` are only honored when `TRUST_PROXY=true`. When enabled, `clientIP` extracts the **rightmost** untrusted hop from `X-Forwarded-For` using `TRUSTED_PROXY_HOPS` (default `1`) so forged leftmost headers cannot bypass IP rate limits.
+- **Client Session Metadata Key (`localStorage`)**: `open-chess:auth-session` stores `{ user }` metadata only (never the JWT `token`) for instant hydration and offline fallback. On page reload, `AuthProvider` obtains an in-memory access token via `POST /api/auth/refresh`, and transparently refreshes + retries once on `401` expiry during active sessions.
 
 ### MongoDB Collections (`open_chess`)
 - **`users`**:
@@ -34,7 +36,7 @@
 - **`matches`**:
   - `_id`: `ObjectID`
   - `userId`: `ObjectID`
-  - `clientMatchId`: `string` (serialized as `id`; unique compound index `{ userId: 1, clientMatchId: 1 }` + query index `{ userId: 1, playedAt: -1 }`)
+  - `clientMatchId`: `string` (serialized as `id`; unique compound index `{ userId: 1, clientMatchId: 1 }` + pagination index `{ userId: 1, playedAt: -1, clientMatchId: -1 }`)
   - `playedAt`: `Date` (ISO 8601 in JSON)
   - `mode`: `"local" | "bot" | "online"`
   - `opponentLabel`, `playerColor` (`"w" | "b"`), `whiteName`, `blackName`, `result` (`"1-0" | "0-1" | "1/2-1/2"`), `resultReason`, `timeControl`: `string`
@@ -42,21 +44,38 @@
   - `accuracy`: `{ white: float64 | null, black: float64 | null } | null`
   - `pgn`: `string`
   - `createdAt`, `updatedAt`: `Date`
+- **`refresh_tokens`**:
+  - `_id`: `ObjectID`
+  - `userId`: `ObjectID` (index `{ userId: 1 }`)
+  - `tokenHash`: `string` (SHA-256 hex digest; unique index `{ tokenHash: 1 }`)
+  - `familyId`: `string` (index `{ familyId: 1 }`)
+  - `expiresAt`: `Date` (TTL index `{ expiresAt: 1 }` with `expireAfterSeconds: 0`)
+  - `revokedAt`: `Date | null`
+  - `replacedByHash`: `string` (optional)
+  - `createdAt`: `Date`
+- **Stats Concurrency & Transaction Compatibility**:
+  - `MongoStore` serializes same-user match mutations (`UpsertMatch`, `SyncMatches`, `UpdateMatchAccuracy`, `DeleteMatch`, `ClearMatches`, `DeleteUser`) and their stats aggregation + persistence via a reference-counted in-process per-user lock (`keyedMutex`), preventing stale-stats write interleaving on standalone MongoDB without blocking unrelated users.
+  - Because standalone MongoDB instances do not support multi-document ACID transactions, horizontal multi-instance backend deployments should run MongoDB as a replica set and wrap match mutations + stats recomputation in a MongoDB session transaction if multiple API replicas serve concurrent writes for the same account.
 
 ### REST Endpoints (`backend/internal/httpapi/server.go`)
-All responses include security headers (`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`). Panics are recovered with `500` JSON responses and logged with `log/slog`, along with all internal/database `500` errors. Request JSON decoding binds `http.MaxBytesReader(w, r.Body, 2 MiB)` (`413` on oversized bodies) and rejects trailing JSON tokens (`400`).
+All responses include security headers (`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`) and `X-Request-Id`. Every HTTP request emits a structured `log/slog` access log (`requestId`, `method`, `path`, `status`, `durationMs`) without logging authorization headers, cookies, or secrets. Panics are recovered with `500` JSON responses and logged with `log/slog`, along with all internal/database `500` errors. Request JSON decoding binds `http.MaxBytesReader(w, r.Body, 2 MiB)` (`413` on oversized bodies) and rejects trailing JSON tokens (`400`).
 
 All error responses return `{ "error": "<mensagem em PT-BR>" }`.
-- `GET /api/health` -> `200 OK`: `{ "status": "ok" }`
-- `POST /api/auth/register` -> body `{ username, password }` -> `201 Created`: `{ token, user }` (`400` validation error, `409` duplicate username, `429` rate limited)
-- `POST /api/auth/login` -> body `{ username, password }` -> `200 OK`: `{ token, user }` (`401` invalid credentials with constant-time dummy bcrypt for unknown users, `429` rate limited)
+- `GET /api/health` -> `200 OK`: `{ "status": "ok" }` (lightweight liveness probe)
+- `GET /api/ready` -> `200 OK`: `{ "status": "ok" }` or `503 Service Unavailable`: `{ "status": "unavailable", "error": "Banco de dados indisponível." }` (executes bounded 3s MongoDB `Ping`)
+- `POST /api/auth/register` -> body `{ username, password }` -> `201 Created`: `{ token, user }` + `Set-Cookie: open_chess_refresh` (`400` validation error, `409` duplicate username, `429` rate limited)
+- `POST /api/auth/login` -> body `{ username, password }` -> `200 OK`: `{ token, user }` + `Set-Cookie: open_chess_refresh` (`401` invalid credentials with constant-time dummy bcrypt for unknown users, `429` rate limited)
+- `POST /api/auth/refresh` (Cookie + Origin/CSRF) -> `200 OK`: `{ token, user }` + rotated `Set-Cookie: open_chess_refresh` (`401` invalid/expired/replayed cookie, `403` untrusted origin, `429` rate limited)
+- `POST /api/auth/logout` (Cookie + Origin/CSRF) -> `200 OK`: `{ "status": "ok" }` + server-side refresh token revocation + cleared `open_chess_refresh` cookie (`403` untrusted origin)
 - `GET /api/me` (Bearer) -> `200 OK`: `{ user }`
-- `GET /api/matches` (Bearer) -> `200 OK`: `{ matches, stats }` (up to 100 latest matches)
-- `POST /api/matches` (Bearer) -> body `SavedMatch` -> `201 Created`: `{ match, stats }` (idempotent upsert by `id`; field length limits: `PGN <= 65536`, `OpponentLabel <= 120`, `WhiteName`/`BlackName <= 80`, `ResultReason <= 120`, `TimeControl <= 64`)
-- `POST /api/matches/sync` (Bearer) -> body `{ matches: SavedMatch[] }` -> `200 OK`: `{ matches, stats }` (max `100` matches per batch; idempotent batch upsert; preserves existing non-null accuracy in MongoDB if incoming entry has `accuracy: null`)
-- `PATCH /api/matches/{id}/accuracy` (Bearer) -> body `{ white, black }` -> `200 OK`: `{ match, stats }` (`404` if unknown)
-- `DELETE /api/matches/{id}` (Bearer) -> `200 OK`: `{ stats }` (`404` if unknown)
-- `DELETE /api/matches` (Bearer) -> `200 OK`: `{ stats }`
+- `PATCH /api/me/password` (Bearer) -> body `{ currentPassword, newPassword }` -> `200 OK`: `{ "status": "ok" }` (verifies `currentPassword` with `bcrypt` — `403` on mismatch — updates hash, revokes all user refresh tokens, and clears refresh cookie; `429` rate limited)
+- `DELETE /api/me` (Bearer) -> body `{ password }` -> `200 OK`: `{ "status": "ok" }` (verifies `password` with `bcrypt` — `403` on mismatch — deletes user, matches, and refresh tokens, and clears refresh cookie; `429` rate limited)
+- `GET /api/matches` (Bearer) -> query params `limit` (`1..100`, default `100`) and `cursor` or `before` (opaque base64url `{ playedAt, id }` cursor or RFC3339 timestamp) -> `200 OK`: `{ matches, stats, nextCursor, hasMore }` (`400` on invalid `limit`/`cursor`)
+- `POST /api/matches` (Bearer) -> body `SavedMatch` -> `201 Created`: `{ match, stats }` (idempotent upsert by `id`; field length limits: `PGN <= 65536`, `OpponentLabel <= 120`, `WhiteName`/`BlackName <= 80`, `ResultReason <= 120`, `TimeControl <= 64`; `429` rate limited)
+- `POST /api/matches/sync` (Bearer) -> body `{ matches: SavedMatch[] }` -> `200 OK`: `{ matches, stats, nextCursor, hasMore }` (max `100` matches per batch; idempotent batch upsert; preserves existing non-null accuracy in MongoDB if incoming entry has `accuracy: null`; `429` rate limited)
+- `PATCH /api/matches/{id}/accuracy` (Bearer) -> body `{ white, black }` -> `200 OK`: `{ match, stats }` (`404` if unknown, `429` rate limited)
+- `DELETE /api/matches/{id}` (Bearer) -> `200 OK`: `{ stats }` (`404` if unknown, `429` rate limited)
+- `DELETE /api/matches` (Bearer) -> `200 OK`: `{ stats }` (`429` rate limited)
 
 ## Active Client-Side Boundaries
 - **Stockfish Web Worker Assets**:

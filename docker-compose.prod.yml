@@ -34,9 +34,12 @@ services:
       MONGO_URI: "${MONGO_URI:-mongodb://${MONGO_INITDB_ROOT_USERNAME:?Defina MONGO_INITDB_ROOT_USERNAME}:${MONGO_INITDB_ROOT_PASSWORD:?Defina MONGO_INITDB_ROOT_PASSWORD}@mongodb:27017/${MONGO_DB:-open_chess}?authSource=admin}"
       MONGO_DB: "${MONGO_DB:-open_chess}"
       JWT_SECRET: "${JWT_SECRET:?Defina JWT_SECRET com pelo menos 32 caracteres}"
-      JWT_TTL: "${JWT_TTL:-720h}"
+      JWT_TTL: "${JWT_TTL:-15m}"
+      REFRESH_TTL: "${REFRESH_TTL:-720h}"
       CORS_ORIGINS: "${CORS_ORIGINS:-http://localhost}"
       TRUST_PROXY: "${TRUST_PROXY:-true}"
+      TRUSTED_PROXY_HOPS: "${TRUSTED_PROXY_HOPS:-1}"
+      COOKIE_SECURE: "${COOKIE_SECURE:-true}"
     networks:
       - open_chess_internal
     read_only: true
@@ -45,7 +48,7 @@ services:
     security_opt:
       - no-new-privileges:true
     healthcheck:
-      test: ["CMD", "wget", "-q", "-T", "3", "-O", "/dev/null", "http://127.0.0.1:8080/api/health"]
+      test: ["CMD", "wget", "-q", "-T", "3", "-O", "/dev/null", "http://127.0.0.1:8080/api/ready"]
       interval: 10s
       timeout: 5s
       retries: 5

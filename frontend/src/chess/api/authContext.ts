@@ -10,7 +10,14 @@ import {
   type SavedMatch,
   type SavedMatchAccuracy,
 } from "../matchHistory";
-import { AUTH_SESSION_STORAGE_KEY, type AuthSession, type AuthUser, type SyncStatus } from "./types";
+import {
+  AUTH_SESSION_STORAGE_KEY,
+  type AccountActionResult,
+  type AuthSession,
+  type AuthUser,
+  type StoredAuthSession,
+  type SyncStatus,
+} from "./types";
 
 export interface AuthContextValue {
   user: AuthUser | null;
@@ -20,11 +27,19 @@ export interface AuthContextValue {
   syncStatus: SyncStatus;
   authError: string | null;
   isAuthenticating: boolean;
+  hasMoreMatches: boolean;
+  isLoadingMoreMatches: boolean;
   clearAuthError: () => void;
   login: (username: string, password: string) => Promise<boolean>;
   register: (username: string, password: string) => Promise<boolean>;
   logout: () => void;
   syncNow: () => Promise<void>;
+  loadMoreMatches: () => Promise<void>;
+  changePassword: (
+    currentPassword: string,
+    newPassword: string,
+  ) => Promise<AccountActionResult>;
+  deleteAccount: (password: string) => Promise<AccountActionResult>;
   recordMatch: (match: SavedMatch) => void;
   recordMatchAccuracy: (id: string, accuracy: SavedMatchAccuracy) => void;
   removeMatch: (id: string) => void;
@@ -41,13 +56,12 @@ export function readStoredSession(): AuthSession | null {
     const parsed = JSON.parse(raw) as Partial<AuthSession> | null;
     if (
       parsed &&
-      typeof parsed.token === "string" &&
-      parsed.token.length > 0 &&
       parsed.user &&
       typeof parsed.user.id === "string" &&
       typeof parsed.user.username === "string"
     ) {
-      return parsed as AuthSession;
+      const token = typeof parsed.token === "string" ? parsed.token : "";
+      return { token, user: parsed.user };
     }
     return null;
   } catch {
@@ -61,7 +75,10 @@ export function writeStoredSession(session: AuthSession | null): void {
     if (!session) {
       window.localStorage.removeItem(AUTH_SESSION_STORAGE_KEY);
     } else {
-      window.localStorage.setItem(AUTH_SESSION_STORAGE_KEY, JSON.stringify(session));
+      // Never persist JWT access tokens in localStorage; keep only user metadata
+      // for offline fallback while HttpOnly refresh cookies maintain the session.
+      const stored: StoredAuthSession = { user: session.user };
+      window.localStorage.setItem(AUTH_SESSION_STORAGE_KEY, JSON.stringify(stored));
     }
   } catch {
     // Ignore storage errors cleanly.
@@ -105,11 +122,22 @@ export function useAuth(): AuthContextValue {
       syncStatus: "idle",
       authError: null,
       isAuthenticating: false,
+      hasMoreMatches: false,
+      isLoadingMoreMatches: false,
       clearAuthError: () => {},
       login: async () => false,
       register: async () => false,
       logout: () => {},
       syncNow: async () => {},
+      loadMoreMatches: async () => {},
+      changePassword: async () => ({
+        ok: false,
+        error: "Entre na sua conta para alterar a senha.",
+      }),
+      deleteAccount: async () => ({
+        ok: false,
+        error: "Entre na sua conta para excluir a conta.",
+      }),
       recordMatch,
       recordMatchAccuracy,
       removeMatch,
