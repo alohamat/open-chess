@@ -9,8 +9,7 @@ This document describes the verified architecture of **open-chess**.
 - `docker-compose.prod.yml` & `.env.prod.example` - Production container topology orchestrating authenticated MongoDB 7, fail-closed Go API (`APP_ENV=production`), and non-root Nginx frontend reverse proxy on an internal bridge network (`open_chess_internal`).
 - `.github/workflows/ci.yml` - Automated GitHub Actions CI pipeline running frontend lint/build/tests, Go `vet`/`-race`/MongoDB 7 integration tests, Docker Compose validation, and container image build/hardening checks.
 - `README.md` - Root project overview, dev/prod quickstart, environment variables, and production deployment checklist.
-- `docs/` - Project documentation (`docs/architecture.md`, `docs/contracts.md`) and design/implementation specs (`docs/superpowers/`).
-- `AGENTS.md` - Entry-point instructions for AI agents.
+- `docs/` - Engineering documentation (`docs/architecture.md`, `docs/contracts.md`).
 
 ## Backend Structure (`backend/`)
 - **`cmd/server/main.go`**: Server entrypoint configuring fail-closed environment validation, structured `log/slog` logging, MongoDB connection (with redacted URI logging), indexes, JWT manager, HTTP server timeouts, and graceful shutdown.
@@ -33,20 +32,20 @@ This document describes the verified architecture of **open-chess**.
   - `useChessClock.ts` & `clockStore.ts` - Clock state, 100 ms interval ticking, and remote clock/timeout validation isolated in `ClockStore` / `BoardClockContext` via `useSyncExternalStore` so `Board` does not re-render at 10 Hz.
   - `matchPersistence.ts` - `localStorage` serialization and restoration for in-progress local/bot matches (`open-chess:current-match`).
   - `useBotPlayer.ts` - Bot turn lifecycle, Coach stagger/pacing timers, abort cancellation, and Stockfish engine management.
-  - `usePrivateRoom.ts` - Online P2P room connection lifecycle, message protocol validation/handling, draw offers, and rematches.
+  - `usePrivateRoom.ts` - Online P2P room connection lifecycle, message protocol validation/handling, transient disconnect recovery (`state-sync`), draw offers, and rematches.
   - `timeControl.ts` - Classic time control presets (Bullet, Blitz, Rapid, Untimed) and clock formatting.
   - `matchHistory.ts` - `localStorage` persistence for completed matches, review accuracy, and `computePlayerStats`.
-  - `api/` - `types.ts`, `client.ts` (typed REST client for the Go backend), `authContext.ts`, and `AuthProvider.tsx` (JWT session persistence, batch sync on login, live match/accuracy/delete sync, and offline fallback).
-  - `multiplayer/` - `types.ts` (room message protocol & invite code helpers) and `peerTransport.ts` (WebRTC P2P DataChannel via `peerjs`).
+  - `api/` - `types.ts`, `client.ts` (typed REST client for the Go backend), `authContext.ts`, and `AuthProvider.tsx` (in-memory access token + HttpOnly refresh cookie session, serialized clear/mutation sync queue, concurrent in-flight/failure tracking, automatic `online` recovery, and offline fallback).
+  - `multiplayer/` - `types.ts` (room message protocol & invite code helpers) and `peerTransport.ts` (WebRTC P2P DataChannel via `peerjs` with configurable `VITE_ICE_SERVERS` STUN/TURN support, half-open handshake locking, and bounded guest auto-reconnect).
   - `bot/` - `stockfishEngine.ts` & `types.ts` for Bot opponent move generation.
   - `review/` - `analysisEngine.ts` (Stockfish `MultiPV 2` evaluation with bounded LRU FEN cache), `classification.ts` (10 move categories), `coachComments.ts`, `openingBook.ts` (lazily initialized on first lookup), `useGameReview.ts`, and `useReviewBoardController.ts` (shared game-review board navigation, keyboard shortcuts, ply/variation audio, variation promotions, and PGN export notice reused by `BoardPage.tsx` and `LearnPage.tsx`).
   - `puzzles/` - `types.ts`, `puzzlesData.ts` (curated CC0 1.0 / public-domain tactics, openings, and endgames), and `puzzleEngine.ts` (move validation, solution replay, filtering, local-only `localStorage` progress).
-  - `boardSettings.ts`, `pieceSets.ts`, `pieces.ts`, `BoardProvider.tsx`, `boardContext.ts`, `CoachSettingsProvider.tsx`, `coachSettingsContext.ts` - Configuration and context providers.
+  - `boardSettings.ts` (`useAutoFlip2P` reactive external store), `pieceSets.ts`, `pieces.ts`, `BoardProvider.tsx`, `boardContext.ts`, `CoachSettingsProvider.tsx`, `coachSettingsContext.ts` - Configuration and context providers.
 - **`components/`**: Reusable UI components:
   - `Board.tsx` - Accessible `role="grid"` chessboard composed with `boardArrows.ts` (SVG arrow geometry & coordinate mapping), `useBoardInteraction.ts` (pointer drag, right-click annotations, premoves, move animations, and roving `tabIndex` keyboard navigation), and `BoardOverlays.tsx` (SVG arrow layers, classification badge overlay, and drag ghost).
   - `ChessClock.tsx`, `EvaluationBar.tsx`, `GameReviewPanel.tsx`, `PuzzleTrainer.tsx`, `CoachCard.tsx`, `MatchSetupPanel.tsx`, `MatchHistoryList.tsx`, `MaterialBar.tsx`, `ClassificationBadge.tsx`, `PromotionDialog.tsx`, `PieceIcon.tsx`.
 - **`layout/`**: `AppLayout.tsx` and `icons.tsx`.
-- **`audio/` & `theme/`**: Sound effects and theme definitions (paired with synchronous external `frontend/public/theme-init.js` anti-FOUC bootstrap for strict CSP compliance without inline scripts).
+- **`audio/` & `theme/`**: Sound effects and theme definitions (`ThemeProvider.tsx` + `themeContext.ts`, paired with synchronous external `frontend/public/theme-init.js` anti-FOUC bootstrap for strict CSP compliance without inline scripts).
 
 ## Stockfish WASM Integration
 Configured in `frontend/vite.config.ts` via `stockfishAssetsPlugin()`:

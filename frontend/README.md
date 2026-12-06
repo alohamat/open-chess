@@ -1,32 +1,24 @@
-# React + TypeScript + Vite
+# open-chess Frontend
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+Single-page application construída com **React 19**, **TypeScript**, **Vite** e **Tailwind CSS v4**.
 
-Currently, two official plugins are available:
+## Principais Recursos
+- **Modos de Jogo**: 2 jogadores locais (com rotação automática opcional), contra **Stockfish WASM** (com ajuste de Elo e modo Bot Treinador em tempo real) e salas privadas **P2P via WebRTC** (`peerjs`) com reconexão e resincronização de estado.
+- **Revisão de Partidas & Quebra-cabeças**: Análise assíncrona em Web Workers (`MultiPV 2`), classificação de lances em 10 categorias, importação/exportação de PGN e 27 quebra-cabeças táticos curados.
+- **Relógios, Temas & Acessibilidade**: Relógios isolados via `useSyncExternalStore` (sem re-renderizar o tabuleiro a 10 Hz), múltiplos temas (`Clássico`, `Escuro`, `Vidro`, etc.), navegação por teclado no tabuleiro e efeitos sonoros.
+- **Sincronização & Offline-First**: Integração com o backend Go (`/api`) com sessões via cookie `HttpOnly`, fila de sincronização serializada, fallback local e recuperação automática ao voltar online.
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
-
-## React Compiler
-
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the Oxlint configuration
-
-If you are developing a production application, we recommend enabling type-aware lint rules by installing `tsrs` and editing `.oxlintrc.json`:
-
-```json
-{
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["react", "typescript", "oxc"],
-  "options": {
-    "typeAware": true
-  },
-  "rules": {
-    "react/rules-of-hooks": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }]
-  }
-}
+## Comandos
+```bash
+npm ci           # Instalar dependências
+npm run dev      # Servidor de desenvolvimento Vite (proxy /api -> localhost:8080)
+npm run lint     # Análise estática com oxlint
+npm test         # Testes unitários e de componentes com Vitest
+npm run build    # Type-check (tsc -b) + build de produção (vite build)
 ```
 
-See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.
+## Variáveis de Ambiente
+Consulte [`.env.example`](.env.example) para opções de proxy da API, servidor PeerJS próprio (`VITE_PEER_*`) e servidores STUN/TURN (`VITE_ICE_SERVERS`).
+
+## Container de Produção
+O [`Dockerfile`](Dockerfile) realiza build multi-stage (Node 24 -> `nginxinc/nginx-unprivileged:1.27-alpine`, `UID 101`) servindo assets imutáveis, Stockfish WASM com MIME `application/wasm`, cabeçalhos estritos de segurança/CSP e reverse proxy `/api/` para o backend Go.
