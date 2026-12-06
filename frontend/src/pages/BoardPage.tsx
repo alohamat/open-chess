@@ -1,11 +1,11 @@
-import { Chess, type Move, type Square } from "chess.js";
+import { Chess, type Color, type Move, type Square } from "chess.js";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useInRouterContext } from "react-router-dom";
 import { useSound } from "../audio/soundContext";
 import { resolveMoveSound } from "../audio/soundEvents";
 import { boardSnapshotAtFen } from "../chess/boardSnapshot";
 import { readAutoFlip2P } from "../chess/boardSettings";
-import { useBoardContext, type BoardContextValue } from "../chess/boardContext";
+import { useBoardClock, useBoardContext, type BoardContextValue } from "../chess/boardContext";
 import { BoardProvider } from "../chess/BoardProvider";
 import { buildMatchPgn, downloadPgnFile } from "../chess/pgn";
 import { COLOR_NAME } from "../chess/pieces";
@@ -71,6 +71,18 @@ export default function BoardPage({ gameOptions }: BoardPageProps) {
     <BoardProvider gameOptions={gameOptions}>
       <BoardPageWithContext />
     </BoardProvider>
+  );
+}
+
+function BoardClock({ color }: { color: Color }) {
+  const clockState = useBoardClock();
+  if (!clockState.enabled) return null;
+  return (
+    <ChessClock
+      color={color}
+      remainingMs={color === "w" ? clockState.whiteMs : clockState.blackMs}
+      active={clockState.activeColor === color}
+    />
   );
 }
 
@@ -456,17 +468,7 @@ function BoardPageContent({ boardCtx }: { boardCtx: BoardContextValue }) {
           <div className="grid min-w-0 gap-1">
             <div className="flex items-center justify-between gap-2">
               <MaterialBar rows={displayRows} color={effectiveFlipped ? "w" : "b"} />
-              {chess.clockState.enabled && !review.reviewOpen && (
-                <ChessClock
-                  color={effectiveFlipped ? "w" : "b"}
-                  remainingMs={
-                    effectiveFlipped ? chess.clockState.whiteMs : chess.clockState.blackMs
-                  }
-                  active={
-                    chess.clockState.activeColor === (effectiveFlipped ? "w" : "b")
-                  }
-                />
-              )}
+              {!review.reviewOpen && <BoardClock color={effectiveFlipped ? "w" : "b"} />}
             </div>
             <Board
               rows={displayRows}
@@ -499,17 +501,7 @@ function BoardPageContent({ boardCtx }: { boardCtx: BoardContextValue }) {
             />
             <div className="flex items-center justify-between gap-2">
               <MaterialBar rows={displayRows} color={effectiveFlipped ? "b" : "w"} />
-              {chess.clockState.enabled && !review.reviewOpen && (
-                <ChessClock
-                  color={effectiveFlipped ? "b" : "w"}
-                  remainingMs={
-                    effectiveFlipped ? chess.clockState.blackMs : chess.clockState.whiteMs
-                  }
-                  active={
-                    chess.clockState.activeColor === (effectiveFlipped ? "b" : "w")
-                  }
-                />
-              )}
+              {!review.reviewOpen && <BoardClock color={effectiveFlipped ? "b" : "w"} />}
             </div>
           </div>
         </div>

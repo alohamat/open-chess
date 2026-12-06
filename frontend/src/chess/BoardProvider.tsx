@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, type ReactNode } from "react";
 import { useSound } from "../audio/soundContext";
 import { useAuth } from "./api/authContext";
-import { BoardContext, type BoardContextValue } from "./boardContext";
+import { BoardClockContext, BoardContext, type BoardContextValue } from "./boardContext";
 import { useCoachSettings } from "./coachSettingsContext";
 import type { SavedMatch } from "./matchHistory";
 import { extractRoomCode } from "./multiplayer/types";
@@ -206,5 +206,11 @@ export function BoardProvider({ children, gameOptions }: BoardProviderProps) {
     [chess, review, coachActive, initialRoomCode],
   );
 
-  return <BoardContext.Provider value={value}>{children}</BoardContext.Provider>;
+  return (
+    <BoardContext.Provider value={value}>
+      <BoardClockContext.Provider value={chess.clockStore}>
+        {children}
+      </BoardClockContext.Provider>
+    </BoardContext.Provider>
+  );
 }

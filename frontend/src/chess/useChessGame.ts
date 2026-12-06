@@ -3,6 +3,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { resolveMoveSound, type SoundCue } from "../audio/soundEvents";
 import { createStockfishEngine } from "./bot/stockfishEngine";
 import { DEFAULT_BOT_ELO, type BotDifficulty, type BotEngine, type UciMove } from "./bot/types";
+import {
+  createClockStore,
+  INITIAL_CLOCK_STATE,
+  type ClockState,
+  type ClockStore,
+} from "./clockStore";
 import { DEFAULT_COACH_DELAY_MS } from "./coachSettingsContext";
 import { createPeerRoomTransport, isRoomMessage } from "./multiplayer/peerTransport";
 import {
@@ -47,12 +53,7 @@ export interface MatchConfig {
   timeControl: TimeControl;
 }
 
-export interface ClockState {
-  enabled: boolean;
-  whiteMs: number;
-  blackMs: number;
-  activeColor: Color | null;
-}
+export type { ClockState, ClockStore } from "./clockStore";
 
 export interface RoomState {
   active: boolean;
@@ -191,13 +192,6 @@ const INITIAL_ROOM_STATE: RoomState = {
 const REMOTE_CLOCK_SYNC_TOLERANCE_MS = 2_000;
 const REMOTE_TIMEOUT_TOLERANCE_MS = 2_000;
 
-const INITIAL_CLOCK_STATE: ClockState = {
-  enabled: false,
-  whiteMs: 0,
-  blackMs: 0,
-  activeColor: null,
-};
-
 function describeDraw(game: Chess): string {
   if (game.isStalemate()) return "Afogamento";
   if (game.isThreefoldRepetition()) return "Repetição tripla";
@@ -238,16 +232,25 @@ export function useChessGame(options?: UseChessGameOptions) {
   const [agreedDraw, setAgreedDraw] = useState(() => restored?.agreedDraw ?? false);
   const [botStatus, setBotStatus] = useState<BotStatus>("idle");
   const [botError, setBotError] = useState<string | null>(null);
-  const [clockState, setClockState] = useState<ClockState>(() =>
-    restored?.clock.enabled
-      ? {
-          enabled: true,
-          whiteMs: restored.clock.whiteMs,
-          blackMs: restored.clock.blackMs,
-          activeColor: restored.clock.activeColor,
-        }
-      : INITIAL_CLOCK_STATE,
+  const [clockStore] = useState(() =>
+    createClockStore(
+      restored?.clock.enabled
+        ? {
+            enabled: true,
+            whiteMs: restored.clock.whiteMs,
+            blackMs: restored.clock.blackMs,
+            activeColor: restored.clock.activeColor,
+          }
+        : INITIAL_CLOCK_STATE,
+    ),
   );
+  const [clockControl, setClockControl] = useState<{
+    enabled: boolean;
+    activeColor: Color | null;
+  }>(() => ({
+    enabled: restored?.clock.enabled ?? false,
+    activeColor: restored?.clock.enabled ? restored.clock.activeColor : null,
+  }));
   const [roomState, setRoomState] = useState<RoomState>(INITIAL_ROOM_STATE);
 
   const optionsRef = useRef(options);
@@ -296,13 +299,18 @@ export function useChessGame(options?: UseChessGameOptions) {
 
   const syncClockState = useCallback(() => {
     const c = clockRef.current;
-    setClockState({
+    clockStore.setSnapshot({
       enabled: c.enabled,
       whiteMs: c.whiteMs,
       blackMs: c.blackMs,
       activeColor: c.activeColor,
     });
-  }, []);
+    setClockControl((prev) =>
+      prev.enabled === c.enabled && prev.activeColor === c.activeColor
+        ? prev
+        : { enabled: c.enabled, activeColor: c.activeColor },
+    );
+  }, [clockStore]);
 
   const stopClock = useCallback(() => {
     clockRef.current.activeColor = null;
@@ -429,7 +437,7 @@ export function useChessGame(options?: UseChessGameOptions) {
 
   // Clock ticker interval
   useEffect(() => {
-    if (!clockState.enabled || !clockState.activeColor || !matchStarted) return;
+    if (!clockControl.enabled || !clockControl.activeColor || !matchStarted) return;
     if (
       resignedWinner !== null ||
       timeoutWinner !== null ||
@@ -477,8 +485,8 @@ export function useChessGame(options?: UseChessGameOptions) {
     return () => clearInterval(timer);
   }, [
     agreedDraw,
-    clockState.activeColor,
-    clockState.enabled,
+    clockControl.activeColor,
+    clockControl.enabled,
     game,
     matchStarted,
     resignedWinner,
@@ -1455,8 +1463,8 @@ export function useChessGame(options?: UseChessGameOptions) {
     resignedWinner,
     timeoutWinner,
     agreedDraw,
-    clockState.enabled,
-    clockState.activeColor,
+    clockControl.enabled,
+    clockControl.activeColor,
   ]);
 
   return {
@@ -1473,7 +1481,10 @@ export function useChessGame(options?: UseChessGameOptions) {
     setFlipped,
     botStatus,
     botError,
-    clockState,
+    clockStore: clockStore as ClockStore,
+    get clockState(): ClockState {
+      return clockStore.getSnapshot();
+    },
     roomState,
     canPlayerMove,
     canUndo,

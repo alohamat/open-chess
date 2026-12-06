@@ -15,23 +15,23 @@ This document describes the verified architecture of **open-chess**.
 - **`internal/model/`**: Domain types (`User`, `PlayerStats`, `Match`, `MatchAccuracy`, `MatchInput`) and input validation (including field length bounds).
 - **`internal/stats/`**: Pure deterministic calculator (`ComputePlayerStats`) computing total games plus rated W/D/L, win rate (`%`), and average accuracy (`%`) across `bot` and `online` matches.
 - **`internal/auth/`**: Password hashing (`bcrypt`), constant-time dummy `bcrypt` verification for unknown usernames, and `HS256` JWT token issuance/validation (`golang-jwt/jwt/v5`).
-- **`internal/store/`**: `Store` interface with `MongoStore` (`go.mongodb.org/mongo-driver/v2`) and `MemoryStore` implementations. Every match mutation upserts idempotently by `(userId, clientMatchId)` and persists the recalculated `PlayerStats` on the `users` document.
+- **`internal/store/`**: `Store` interface with `MongoStore` (`go.mongodb.org/mongo-driver/v2`) and `MemoryStore` implementations. Every match mutation upserts idempotently by `(userId, clientMatchId)` (using `BulkWrite` for batch sync) and persists `PlayerStats` recalculated via a MongoDB Aggregation Pipeline (without loading `pgn` payloads into Go memory) on the `users` document.
 - **`internal/httpapi/`**: Go `net/http` `ServeMux` REST handlers, IP/account auth rate limiting, strict JSON decoding (`http.MaxBytesReader` + trailing-token rejection), security headers middleware, panic recovery, `log/slog` error logging, CORS middleware, and Bearer token authentication middleware.
 
 ## Frontend Structure (`frontend/src/`)
-- **`App.tsx`**: Defines client-side routes via `react-router-dom` wrapped in `AppLayout`:
+- **`App.tsx`**: Defines client-side routes via `react-router-dom` wrapped in `AppLayout`, keeping `BoardPage` eager and lazy-loading secondary routes via `React.lazy` + `Suspense`:
   - `/` -> `BoardPage.tsx` (play local 2-player, vs-Bot, Coach Bot, online Private Rooms with clocks, Game Review, and automatic match/accuracy sync)
   - `/learn` -> `LearnPage.tsx` (interactive tactical puzzles & training exercises + PGN Game Review, persisting accuracy updates when opened from Profile)
   - `/settings` -> `SettingsPage.tsx` (board, piece sets, sound, coach, and theme settings)
   - `/profile` -> `ProfilePage.tsx` (account login/registration, synced player performance statistics, offline fallback status, and Match History with PGN download and Game Review)
 - **`chess/`**: Core chess domain logic and state hooks:
-  - `useChessGame.ts` - Match state, move execution, clocks, online room orchestration, PGN/snapshot helpers (`pgn.ts`, `boardSnapshot.ts`).
+  - `useChessGame.ts` & `clockStore.ts` - Match state, move execution, clocks (with 100 ms ticks isolated in `ClockStore` / `BoardClockContext` via `useSyncExternalStore` so `Board` does not re-render at 10 Hz), online room orchestration, PGN/snapshot helpers (`pgn.ts`, `boardSnapshot.ts`).
   - `timeControl.ts` - Classic time control presets (Bullet, Blitz, Rapid, Untimed) and clock formatting.
   - `matchHistory.ts` - `localStorage` persistence for completed matches, review accuracy, and `computePlayerStats`.
   - `api/` - `types.ts`, `client.ts` (typed REST client for the Go backend), `authContext.ts`, and `AuthProvider.tsx` (JWT session persistence, batch sync on login, live match/accuracy/delete sync, and offline fallback).
   - `multiplayer/` - `types.ts` (room message protocol & invite code helpers) and `peerTransport.ts` (WebRTC P2P DataChannel via `peerjs`).
   - `bot/` - `stockfishEngine.ts` & `types.ts` for Bot opponent move generation.
-  - `review/` - `analysisEngine.ts` (Stockfish `MultiPV 2` evaluation), `classification.ts` (10 move categories), `coachComments.ts`, `openingBook.ts`, `useGameReview.ts`.
+  - `review/` - `analysisEngine.ts` (Stockfish `MultiPV 2` evaluation with bounded LRU FEN cache), `classification.ts` (10 move categories), `coachComments.ts`, `openingBook.ts` (lazily initialized on first lookup), `useGameReview.ts`.
   - `puzzles/` - `types.ts`, `puzzlesData.ts` (curated CC0 1.0 / public-domain tactics, openings, and endgames), and `puzzleEngine.ts` (move validation, solution replay, filtering, `localStorage` progress).
   - `boardSettings.ts`, `pieceSets.ts`, `pieces.ts`, `CoachSettingsProvider.tsx` - Configuration and context providers.
 - **`components/`**: Reusable UI components (`Board.tsx`, `ChessClock.tsx`, `EvaluationBar.tsx`, `GameReviewPanel.tsx`, `PuzzleTrainer.tsx`, `CoachCard.tsx`, `MatchSetupPanel.tsx`, `MatchHistoryList.tsx`, `MaterialBar.tsx`, `ClassificationBadge.tsx`, `PromotionDialog.tsx`, `PieceIcon.tsx`).

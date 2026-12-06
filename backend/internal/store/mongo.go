@@ -207,12 +207,115 @@ func (s *MongoStore) fetchMatches(ctx context.Context, oid bson.ObjectID, limit 
 	return out, nil
 }
 
+type mongoStatsAggDoc struct {
+	TotalGames    int     `bson:"totalGames"`
+	RatedGames    int     `bson:"ratedGames"`
+	Wins          int     `bson:"wins"`
+	Draws         int     `bson:"draws"`
+	ReviewedGames int     `bson:"reviewedGames"`
+	AccuracySum   float64 `bson:"accuracySum"`
+}
+
+func buildStatsAggregationPipeline(oid bson.ObjectID) mongo.Pipeline {
+	isRatedExpr := bson.D{{Key: "$in", Value: bson.A{"$mode", bson.A{model.ModeBot, model.ModeOnline}}}}
+	isWinExpr := bson.D{{Key: "$or", Value: bson.A{
+		bson.D{{Key: "$and", Value: bson.A{
+			bson.D{{Key: "$eq", Value: bson.A{"$result", "1-0"}}},
+			bson.D{{Key: "$eq", Value: bson.A{"$playerColor", "w"}}},
+		}}},
+		bson.D{{Key: "$and", Value: bson.A{
+			bson.D{{Key: "$eq", Value: bson.A{"$result", "0-1"}}},
+			bson.D{{Key: "$eq", Value: bson.A{"$playerColor", "b"}}},
+		}}},
+	}}}
+	isDrawExpr := bson.D{{Key: "$eq", Value: bson.A{"$result", "1/2-1/2"}}}
+	playerAccExpr := bson.D{{Key: "$cond", Value: bson.A{
+		bson.D{{Key: "$eq", Value: bson.A{"$playerColor", "w"}}},
+		"$accuracy.white",
+		"$accuracy.black",
+	}}}
+
+	// Exclude non-numeric, NaN, and +/-Inf values (finite numbers satisfy x - x == 0).
+	validAccExpr := bson.D{{Key: "$let", Value: bson.D{
+		{Key: "vars", Value: bson.D{
+			{Key: "rated", Value: isRatedExpr},
+			{Key: "acc", Value: playerAccExpr},
+		}},
+		{Key: "in", Value: bson.D{{Key: "$cond", Value: bson.A{
+			bson.D{{Key: "$and", Value: bson.A{
+				"$$rated",
+				bson.D{{Key: "$isNumber", Value: "$$acc"}},
+			}}},
+			bson.D{{Key: "$cond", Value: bson.A{
+				bson.D{{Key: "$eq", Value: bson.A{
+					bson.D{{Key: "$subtract", Value: bson.A{"$$acc", "$$acc"}}},
+					0,
+				}}},
+				"$$acc",
+				nil,
+			}}},
+			nil,
+		}}}},
+	}}}
+
+	return mongo.Pipeline{
+		{{Key: "$match", Value: bson.D{{Key: "userId", Value: oid}}}},
+		{{Key: "$project", Value: bson.D{
+			{Key: "_id", Value: 0},
+			{Key: "isRated", Value: isRatedExpr},
+			{Key: "isWin", Value: isWinExpr},
+			{Key: "isDraw", Value: isDrawExpr},
+			{Key: "validAcc", Value: validAccExpr},
+		}}},
+		{{Key: "$group", Value: bson.D{
+			{Key: "_id", Value: nil},
+			{Key: "totalGames", Value: bson.D{{Key: "$sum", Value: 1}}},
+			{Key: "ratedGames", Value: bson.D{{Key: "$sum", Value: bson.D{{Key: "$cond", Value: bson.A{"$isRated", 1, 0}}}}}},
+			{Key: "wins", Value: bson.D{{Key: "$sum", Value: bson.D{{Key: "$cond", Value: bson.A{
+				bson.D{{Key: "$and", Value: bson.A{"$isRated", "$isWin"}}},
+				1,
+				0,
+			}}}}}},
+			{Key: "draws", Value: bson.D{{Key: "$sum", Value: bson.D{{Key: "$cond", Value: bson.A{
+				bson.D{{Key: "$and", Value: bson.A{"$isRated", "$isDraw"}}},
+				1,
+				0,
+			}}}}}},
+			{Key: "reviewedGames", Value: bson.D{{Key: "$sum", Value: bson.D{{Key: "$cond", Value: bson.A{
+				bson.D{{Key: "$ne", Value: bson.A{"$validAcc", nil}}},
+				1,
+				0,
+			}}}}}},
+			{Key: "accuracySum", Value: bson.D{{Key: "$sum", Value: bson.D{{Key: "$ifNull", Value: bson.A{"$validAcc", 0}}}}}},
+		}}},
+	}
+}
+
 func (s *MongoStore) recomputeAndPersistStats(ctx context.Context, oid bson.ObjectID) (model.PlayerStats, error) {
-	all, err := s.fetchMatches(ctx, oid, 0)
+	cur, err := s.matches.Aggregate(ctx, buildStatsAggregationPipeline(oid))
 	if err != nil {
 		return model.PlayerStats{}, err
 	}
-	computed := stats.ComputePlayerStats(all)
+	defer cur.Close(ctx)
+
+	var aggDocs []mongoStatsAggDoc
+	if err := cur.All(ctx, &aggDocs); err != nil {
+		return model.PlayerStats{}, err
+	}
+
+	var computed model.PlayerStats
+	if len(aggDocs) > 0 {
+		agg := aggDocs[0]
+		computed = stats.FinalizePlayerStats(
+			agg.TotalGames,
+			agg.RatedGames,
+			agg.Wins,
+			agg.Draws,
+			agg.ReviewedGames,
+			agg.AccuracySum,
+		)
+	}
+
 	res, err := s.users.UpdateOne(
 		ctx,
 		bson.M{"_id": oid},
@@ -240,8 +343,7 @@ func (s *MongoStore) ListMatches(ctx context.Context, userID string, limit int) 
 	return list, u.Stats, nil
 }
 
-func (s *MongoStore) upsertSingleDoc(ctx context.Context, oid bson.ObjectID, m model.Match) (model.Match, error) {
-	now := time.Now().UTC()
+func buildMatchUpsertUpdate(oid bson.ObjectID, m model.Match, now time.Time) bson.M {
 	setFields := bson.M{
 		"playedAt":      m.PlayedAt,
 		"mode":          m.Mode,
@@ -260,7 +362,7 @@ func (s *MongoStore) upsertSingleDoc(ctx context.Context, oid bson.ObjectID, m m
 		setFields["accuracy"] = m.Accuracy
 	}
 
-	update := bson.M{
+	return bson.M{
 		"$set": setFields,
 		"$setOnInsert": bson.M{
 			"userId":        oid,
@@ -268,6 +370,21 @@ func (s *MongoStore) upsertSingleDoc(ctx context.Context, oid bson.ObjectID, m m
 			"createdAt":     now,
 		},
 	}
+}
+
+func buildSyncWriteModels(oid bson.ObjectID, matches []model.Match, now time.Time) []mongo.WriteModel {
+	models := make([]mongo.WriteModel, 0, len(matches))
+	for _, m := range matches {
+		models = append(models, mongo.NewUpdateOneModel().
+			SetFilter(bson.M{"userId": oid, "clientMatchId": m.ID}).
+			SetUpdate(buildMatchUpsertUpdate(oid, m, now)).
+			SetUpsert(true))
+	}
+	return models
+}
+
+func (s *MongoStore) upsertSingleDoc(ctx context.Context, oid bson.ObjectID, m model.Match) (model.Match, error) {
+	update := buildMatchUpsertUpdate(oid, m, time.Now().UTC())
 
 	var saved mongoMatchDoc
 	err := s.matches.FindOneAndUpdate(
@@ -317,9 +434,9 @@ func (s *MongoStore) SyncMatches(ctx context.Context, userID string, matches []m
 	if err := s.ensureUserExists(ctx, oid); err != nil {
 		return nil, model.PlayerStats{}, err
 	}
-	for _, m := range matches {
-		m.UserID = userID
-		if _, err := s.upsertSingleDoc(ctx, oid, m); err != nil {
+	if len(matches) > 0 {
+		models := buildSyncWriteModels(oid, matches, time.Now().UTC())
+		if _, err := s.matches.BulkWrite(ctx, models); err != nil {
 			return nil, model.PlayerStats{}, err
 		}
 	}

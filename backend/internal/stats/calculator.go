@@ -10,41 +10,24 @@ func roundOneDecimal(v float64) float64 {
 	return math.Round(v*10) / 10
 }
 
-// ComputePlayerStats calculates aggregated player performance metrics.
-// TotalGames counts all saved matches; personal metrics (RatedGames, Wins, Draws,
-// Losses, WinRate, AverageAccuracy, ReviewedGames) count only "bot" and "online" matches.
-func ComputePlayerStats(matches []model.Match) model.PlayerStats {
-	out := model.PlayerStats{
-		TotalGames: len(matches),
+// FinalizePlayerStats builds a PlayerStats struct from pre-aggregated counts
+// and accuracy sums using the canonical rounding rules.
+func FinalizePlayerStats(
+	totalGames, ratedGames, wins, draws, reviewedGames int,
+	accuracySum float64,
+) model.PlayerStats {
+	losses := ratedGames - wins - draws
+	if losses < 0 {
+		losses = 0
 	}
 
-	var accuracySum float64
-	for _, m := range matches {
-		if m.Mode != model.ModeBot && m.Mode != model.ModeOnline {
-			continue
-		}
-
-		out.RatedGames++
-		if m.Result == "1/2-1/2" {
-			out.Draws++
-		} else if (m.Result == "1-0" && m.PlayerColor == "w") || (m.Result == "0-1" && m.PlayerColor == "b") {
-			out.Wins++
-		} else {
-			out.Losses++
-		}
-
-		if m.Accuracy != nil {
-			var playerAcc *float64
-			if m.PlayerColor == "w" {
-				playerAcc = m.Accuracy.White
-			} else {
-				playerAcc = m.Accuracy.Black
-			}
-			if playerAcc != nil && !math.IsNaN(*playerAcc) && !math.IsInf(*playerAcc, 0) {
-				out.ReviewedGames++
-				accuracySum += *playerAcc
-			}
-		}
+	out := model.PlayerStats{
+		TotalGames:    totalGames,
+		RatedGames:    ratedGames,
+		Wins:          wins,
+		Draws:         draws,
+		Losses:        losses,
+		ReviewedGames: reviewedGames,
 	}
 
 	if out.RatedGames > 0 {
@@ -57,4 +40,40 @@ func ComputePlayerStats(matches []model.Match) model.PlayerStats {
 	}
 
 	return out
+}
+
+// ComputePlayerStats calculates aggregated player performance metrics.
+// TotalGames counts all saved matches; personal metrics (RatedGames, Wins, Draws,
+// Losses, WinRate, AverageAccuracy, ReviewedGames) count only "bot" and "online" matches.
+func ComputePlayerStats(matches []model.Match) model.PlayerStats {
+	var ratedGames, wins, draws, reviewedGames int
+	var accuracySum float64
+
+	for _, m := range matches {
+		if m.Mode != model.ModeBot && m.Mode != model.ModeOnline {
+			continue
+		}
+
+		ratedGames++
+		if m.Result == "1/2-1/2" {
+			draws++
+		} else if (m.Result == "1-0" && m.PlayerColor == "w") || (m.Result == "0-1" && m.PlayerColor == "b") {
+			wins++
+		}
+
+		if m.Accuracy != nil {
+			var playerAcc *float64
+			if m.PlayerColor == "w" {
+				playerAcc = m.Accuracy.White
+			} else {
+				playerAcc = m.Accuracy.Black
+			}
+			if playerAcc != nil && !math.IsNaN(*playerAcc) && !math.IsInf(*playerAcc, 0) {
+				reviewedGames++
+				accuracySum += *playerAcc
+			}
+		}
+	}
+
+	return FinalizePlayerStats(len(matches), ratedGames, wins, draws, reviewedGames, accuracySum)
 }

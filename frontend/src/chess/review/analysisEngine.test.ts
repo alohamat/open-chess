@@ -272,6 +272,60 @@ describe("createAnalysisEngine UCI state machine & caching", () => {
     expect(res.lines[1].pv[0]).toEqual({ from: "e2", to: "e4" });
     engine.dispose();
   });
+
+  it("bounds the FEN evaluation cache with LRU eviction (#30)", async () => {
+    let transport!: FakeUciTransport;
+    const engine = createAnalysisEngine(
+      () => {
+        transport = new FakeUciTransport();
+        return transport;
+      },
+      { maxCacheEntries: 2 },
+    );
+
+    const gA = new Chess();
+    const fenA = gA.fen();
+    gA.move("e4");
+    const fenB = gA.fen();
+    gA.move("e5");
+    const fenC = gA.fen();
+
+    const evalWithFake = async (fen: string, best: string, cp: number, isFirst = false) => {
+      const promise = engine.evaluatePosition({ fen, movetimeMs: 80, multiPv: 1 });
+      if (isFirst) transport.emit("uciok");
+      transport.emit("readyok");
+      transport.emit(`info depth 10 multipv 1 score cp ${cp} pv ${best}`);
+      transport.emit(`bestmove ${best}`);
+      return promise;
+    };
+
+    // Fill cache with A and B
+    await evalWithFake(fenA, "e2e4", 30, true);
+    await evalWithFake(fenB, "e7e5", 20);
+
+    // Touch A to make it most-recently-used (cache order: [B, A])
+    const sentBeforeHitA = transport.sent.length;
+    const hitA = await engine.evaluatePosition({ fen: fenA, multiPv: 1 });
+    expect(hitA.cpWhite).toBe(30);
+    expect(transport.sent).toHaveLength(sentBeforeHitA);
+
+    // Insert C -> evicts least-recently-used entry B (cache order: [A, C])
+    await evalWithFake(fenC, "g1f3", 25);
+
+    // A must still be cached (no new UCI commands)
+    const sentBeforeSecondHitA = transport.sent.length;
+    const hitA2 = await engine.evaluatePosition({ fen: fenA, multiPv: 1 });
+    expect(hitA2.cpWhite).toBe(30);
+    expect(transport.sent).toHaveLength(sentBeforeSecondHitA);
+
+    // B was evicted -> must trigger a fresh UCI evaluation
+    const sentBeforeReEvalB = transport.sent.length;
+    const reEvalB = await evalWithFake(fenB, "c7c5", 15);
+    expect(transport.sent.length).toBeGreaterThan(sentBeforeReEvalB);
+    expect(reEvalB.cpWhite).toBe(-15);
+
+    engine.dispose();
+  });
 });
 
 describe("AnalysisEngine real Stockfish WASM integration", () => {
