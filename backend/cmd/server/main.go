@@ -3,7 +3,7 @@ package main
 import (
 	"context"
 	"errors"
-	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -16,8 +16,22 @@ import (
 	"github.com/alohamat/open-chess/backend/internal/store"
 )
 
+func newLogger(isProduction bool) *slog.Logger {
+	if isProduction {
+		return slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	}
+	return slog.New(slog.NewTextHandler(os.Stdout, nil))
+}
+
 func main() {
-	cfg := config.FromEnv()
+	cfg, err := config.FromEnv()
+	if err != nil {
+		slog.New(slog.NewJSONHandler(os.Stderr, nil)).Error("configuração inválida", "error", err)
+		os.Exit(1)
+	}
+
+	logger := newLogger(cfg.IsProduction())
+	slog.SetDefault(logger)
 
 	var (
 		dataStore store.Store
@@ -25,7 +39,7 @@ func main() {
 	)
 
 	if cfg.StorageDriver == "memory" {
-		log.Printf("iniciando backend com STORAGE_DRIVER=memory (apenas desenvolvimento/testes)")
+		logger.Warn("iniciando backend com STORAGE_DRIVER=memory (apenas desenvolvimento/testes)")
 		dataStore = store.NewMemoryStore()
 		closeFn = func() {}
 	} else {
@@ -33,7 +47,8 @@ func main() {
 		mongoStore, err := store.NewMongoStore(ctx, cfg.MongoURI, cfg.MongoDB)
 		cancel()
 		if err != nil {
-			log.Fatalf("falha ao conectar ao MongoDB (%s): %v", cfg.MongoURI, err)
+			logger.Error("falha ao conectar ao MongoDB", "uri", cfg.RedactedMongoURI(), "error", err)
+			os.Exit(1)
 		}
 		dataStore = mongoStore
 		closeFn = func() {
@@ -45,7 +60,11 @@ func main() {
 	defer closeFn()
 
 	tokens := auth.NewTokenManager(cfg.JWTSecret, cfg.JWTTTL)
-	handler := httpapi.NewHandler(dataStore, tokens, cfg.CORSOrigins)
+	handler := httpapi.NewHandlerWithOptions(dataStore, tokens, httpapi.Options{
+		CORSOrigins: cfg.CORSOrigins,
+		Logger:      logger,
+		TrustProxy:  cfg.TrustProxy,
+	})
 
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,
@@ -60,14 +79,17 @@ func main() {
 	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
 
 	go func() {
-		log.Printf("open-chess backend ouvindo em :%s (driver=%s)", cfg.Port, cfg.StorageDriver)
+		logger.Info("open-chess backend iniciado", "port", cfg.Port, "driver", cfg.StorageDriver, "env", cfg.AppEnv)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Fatalf("erro no servidor HTTP: %v", err)
+			logger.Error("erro no servidor HTTP", "error", err)
+			os.Exit(1)
 		}
 	}()
 
 	<-stop
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer shutdownCancel()
-	_ = srv.Shutdown(shutdownCtx)
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		logger.Error("erro ao encerrar servidor HTTP", "error", err)
+	}
 }

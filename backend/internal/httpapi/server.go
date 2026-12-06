@@ -4,29 +4,60 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
+	"runtime/debug"
 	"strings"
+	"time"
 
 	"github.com/alohamat/open-chess/backend/internal/auth"
 	"github.com/alohamat/open-chess/backend/internal/model"
 	"github.com/alohamat/open-chess/backend/internal/store"
 )
 
+const (
+	MaxSyncBatchSize    = 100
+	maxRequestBodyBytes = 2 << 20
+)
+
+var errTrailingJSON = errors.New("trailing JSON content")
+
 type contextKey string
 
 const userIDKey contextKey = "userID"
 
+type Options struct {
+	CORSOrigins   []string
+	Logger        *slog.Logger
+	TrustProxy    bool
+	AuthRateLimit *RateLimitConfig
+	Now           func() time.Time
+}
+
 type Server struct {
-	store       store.Store
-	tokens      *auth.TokenManager
-	corsOrigins map[string]bool
-	allowAll    bool
+	store           store.Store
+	tokens          *auth.TokenManager
+	corsOrigins     map[string]bool
+	allowAll        bool
+	logger          *slog.Logger
+	trustProxy      bool
+	loginIPLimiter  *slidingWindowLimiter
+	loginAccLimiter *slidingWindowLimiter
+	regIPLimiter    *slidingWindowLimiter
 }
 
 func NewHandler(st store.Store, tokens *auth.TokenManager, corsOrigins []string) http.Handler {
-	allowed := make(map[string]bool, len(corsOrigins))
+	return NewHandlerWithOptions(st, tokens, Options{
+		CORSOrigins: corsOrigins,
+	})
+}
+
+func NewHandlerWithOptions(st store.Store, tokens *auth.TokenManager, opts Options) http.Handler {
+	allowed := make(map[string]bool, len(opts.CORSOrigins))
 	allowAll := false
-	for _, o := range corsOrigins {
+	for _, o := range opts.CORSOrigins {
 		if o == "*" {
 			allowAll = true
 		} else if o != "" {
@@ -34,11 +65,26 @@ func NewHandler(st store.Store, tokens *auth.TokenManager, corsOrigins []string)
 		}
 	}
 
+	logger := opts.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+
+	rlCfg := DefaultRateLimitConfig()
+	if opts.AuthRateLimit != nil {
+		rlCfg = *opts.AuthRateLimit
+	}
+
 	s := &Server{
-		store:       st,
-		tokens:      tokens,
-		corsOrigins: allowed,
-		allowAll:    allowAll,
+		store:           st,
+		tokens:          tokens,
+		corsOrigins:     allowed,
+		allowAll:        allowAll,
+		logger:          logger,
+		trustProxy:      opts.TrustProxy,
+		loginIPLimiter:  newSlidingWindowLimiter(rlCfg.LoginIPMax, rlCfg.Window, opts.Now),
+		loginAccLimiter: newSlidingWindowLimiter(rlCfg.LoginAccountMax, rlCfg.Window, opts.Now),
+		regIPLimiter:    newSlidingWindowLimiter(rlCfg.RegisterIPMax, rlCfg.Window, opts.Now),
 	}
 
 	mux := http.NewServeMux()
@@ -53,7 +99,68 @@ func NewHandler(st store.Store, tokens *auth.TokenManager, corsOrigins []string)
 	mux.HandleFunc("DELETE /api/matches/{id}", s.requireAuth(s.handleDeleteMatch))
 	mux.HandleFunc("DELETE /api/matches", s.requireAuth(s.handleClearMatches))
 
-	return s.withCORS(mux)
+	return s.withSecurityHeaders(s.withRecovery(s.withCORS(mux)))
+}
+
+type responseTracker struct {
+	http.ResponseWriter
+	wroteHeader bool
+}
+
+func (rt *responseTracker) WriteHeader(code int) {
+	rt.wroteHeader = true
+	rt.ResponseWriter.WriteHeader(code)
+}
+
+func (rt *responseTracker) Write(b []byte) (int, error) {
+	rt.wroteHeader = true
+	return rt.ResponseWriter.Write(b)
+}
+
+func (rt *responseTracker) Unwrap() http.ResponseWriter {
+	return rt.ResponseWriter
+}
+
+func (s *Server) logInternalError(r *http.Request, msg string, err error) {
+	s.logger.ErrorContext(
+		r.Context(),
+		msg,
+		"method", r.Method,
+		"path", r.URL.Path,
+		"error", err,
+	)
+}
+
+func (s *Server) withSecurityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "no-referrer")
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) withRecovery(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tracker := &responseTracker{ResponseWriter: w}
+		defer func() {
+			if rec := recover(); rec != nil {
+				s.logger.ErrorContext(
+					r.Context(),
+					"http handler panic recovered",
+					"method", r.Method,
+					"path", r.URL.Path,
+					"panic", fmt.Sprint(rec),
+					"stack", string(debug.Stack()),
+				)
+				if !tracker.wroteHeader {
+					writeError(tracker, http.StatusInternalServerError, "Erro interno do servidor.")
+				}
+			}
+		}()
+		next.ServeHTTP(tracker, r)
+	})
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {
@@ -66,9 +173,29 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"error": msg})
 }
 
-func decodeJSON(r *http.Request, dst any) error {
-	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 2<<20))
-	return dec.Decode(dst)
+func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {
+	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBodyBytes)
+	dec := json.NewDecoder(r.Body)
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	var extra any
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		if err == nil {
+			return errTrailingJSON
+		}
+		return err
+	}
+	return nil
+}
+
+func writeDecodeError(w http.ResponseWriter, err error, badRequestMsg string) {
+	var maxBytesErr *http.MaxBytesError
+	if errors.As(err, &maxBytesErr) {
+		writeError(w, http.StatusRequestEntityTooLarge, "Corpo da requisição excede o tamanho máximo permitido.")
+		return
+	}
+	writeError(w, http.StatusBadRequest, badRequestMsg)
 }
 
 func (s *Server) withCORS(next http.Handler) http.Handler {
@@ -120,12 +247,18 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
+	ip := clientIP(r, s.trustProxy)
+	if allowed, retryAfter := s.regIPLimiter.allow(ip); !allowed {
+		writeRateLimitError(w, retryAfter)
+		return
+	}
+
 	var body struct {
 		Username string `json:"username"`
 		Password string `json:"password"`
 	}
-	if err := decodeJSON(r, &body); err != nil {
-		writeError(w, http.StatusBadRequest, "Corpo da requisição inválido.")
+	if err := decodeJSON(w, r, &body); err != nil {
+		writeDecodeError(w, err, "Corpo da requisição inválido.")
 		return
 	}
 	cleanUsername, err := model.ValidateCredentials(body.Username, body.Password)
@@ -135,6 +268,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	}
 	hash, err := auth.HashPassword(body.Password)
 	if err != nil {
+		s.logInternalError(r, "falha ao gerar hash da senha", err)
 		writeError(w, http.StatusInternalServerError, "Erro ao processar senha.")
 		return
 	}
@@ -144,11 +278,13 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, "Este nome de usuário já está em uso.")
 			return
 		}
+		s.logInternalError(r, "falha ao criar usuário", err)
 		writeError(w, http.StatusInternalServerError, "Não foi possível criar a conta.")
 		return
 	}
 	token, err := s.tokens.IssueToken(user.ID, user.Username)
 	if err != nil {
+		s.logInternalError(r, "falha ao emitir token no cadastro", err)
 		writeError(w, http.StatusInternalServerError, "Não foi possível iniciar a sessão.")
 		return
 	}
@@ -159,17 +295,38 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	ip := clientIP(r, s.trustProxy)
+	if allowed, retryAfter := s.loginIPLimiter.allow(ip); !allowed {
+		writeRateLimitError(w, retryAfter)
+		return
+	}
+
 	var body struct {
 		Username string `json:"username"`
 		Password string `json:"password"`
 	}
-	if err := decodeJSON(r, &body); err != nil {
-		writeError(w, http.StatusBadRequest, "Corpo da requisição inválido.")
+	if err := decodeJSON(w, r, &body); err != nil {
+		writeDecodeError(w, err, "Corpo da requisição inválido.")
 		return
 	}
+
+	accountKey := strings.ToLower(strings.TrimSpace(body.Username))
+	if accountKey != "" {
+		if allowed, retryAfter := s.loginAccLimiter.allow(accountKey); !allowed {
+			writeRateLimitError(w, retryAfter)
+			return
+		}
+	}
+
 	user, err := s.store.GetUserByUsername(r.Context(), body.Username)
 	if err != nil {
-		writeError(w, http.StatusUnauthorized, "Usuário ou senha incorretos.")
+		if errors.Is(err, store.ErrNotFound) {
+			_ = auth.CheckDummyPassword(body.Password)
+			writeError(w, http.StatusUnauthorized, "Usuário ou senha incorretos.")
+			return
+		}
+		s.logInternalError(r, "falha ao consultar usuário no login", err)
+		writeError(w, http.StatusInternalServerError, "Não foi possível autenticar no momento.")
 		return
 	}
 	if err := auth.CheckPassword(user.PasswordHash, body.Password); err != nil {
@@ -178,6 +335,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	token, err := s.tokens.IssueToken(user.ID, user.Username)
 	if err != nil {
+		s.logInternalError(r, "falha ao emitir token no login", err)
 		writeError(w, http.StatusInternalServerError, "Não foi possível iniciar a sessão.")
 		return
 	}
@@ -194,6 +352,7 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusUnauthorized, "Conta não encontrada.")
 			return
 		}
+		s.logInternalError(r, "falha ao carregar perfil do usuário", err)
 		writeError(w, http.StatusInternalServerError, "Não foi possível carregar o perfil.")
 		return
 	}
@@ -207,6 +366,7 @@ func (s *Server) handleListMatches(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusUnauthorized, "Conta não encontrada.")
 			return
 		}
+		s.logInternalError(r, "falha ao listar partidas", err)
 		writeError(w, http.StatusInternalServerError, "Não foi possível carregar as partidas.")
 		return
 	}
@@ -218,8 +378,8 @@ func (s *Server) handleListMatches(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleCreateMatch(w http.ResponseWriter, r *http.Request) {
 	var in model.MatchInput
-	if err := decodeJSON(r, &in); err != nil {
-		writeError(w, http.StatusBadRequest, "Dados da partida inválidos.")
+	if err := decodeJSON(w, r, &in); err != nil {
+		writeDecodeError(w, err, "Dados da partida inválidos.")
 		return
 	}
 	match, err := in.ToMatch(currentUserID(r))
@@ -233,6 +393,7 @@ func (s *Server) handleCreateMatch(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusUnauthorized, "Conta não encontrada.")
 			return
 		}
+		s.logInternalError(r, "falha ao salvar partida", err)
 		writeError(w, http.StatusInternalServerError, "Não foi possível salvar a partida.")
 		return
 	}
@@ -246,8 +407,12 @@ func (s *Server) handleSyncMatches(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Matches []model.MatchInput `json:"matches"`
 	}
-	if err := decodeJSON(r, &body); err != nil {
-		writeError(w, http.StatusBadRequest, "Lote de partidas inválido.")
+	if err := decodeJSON(w, r, &body); err != nil {
+		writeDecodeError(w, err, "Lote de partidas inválido.")
+		return
+	}
+	if len(body.Matches) > MaxSyncBatchSize {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("O lote de sincronização permite no máximo %d partidas por requisição.", MaxSyncBatchSize))
 		return
 	}
 	uid := currentUserID(r)
@@ -266,6 +431,7 @@ func (s *Server) handleSyncMatches(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusUnauthorized, "Conta não encontrada.")
 			return
 		}
+		s.logInternalError(r, "falha ao sincronizar partidas", err)
 		writeError(w, http.StatusInternalServerError, "Não foi possível sincronizar as partidas.")
 		return
 	}
@@ -282,8 +448,8 @@ func (s *Server) handleUpdateAccuracy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var acc model.MatchAccuracy
-	if err := decodeJSON(r, &acc); err != nil {
-		writeError(w, http.StatusBadRequest, "Dados de precisão inválidos.")
+	if err := decodeJSON(w, r, &acc); err != nil {
+		writeDecodeError(w, err, "Dados de precisão inválidos.")
 		return
 	}
 	if err := model.ValidateAccuracy(&acc); err != nil {
@@ -296,6 +462,7 @@ func (s *Server) handleUpdateAccuracy(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "Partida não encontrada.")
 			return
 		}
+		s.logInternalError(r, "falha ao atualizar precisão da partida", err)
 		writeError(w, http.StatusInternalServerError, "Não foi possível atualizar a precisão.")
 		return
 	}
@@ -317,6 +484,7 @@ func (s *Server) handleDeleteMatch(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "Partida não encontrada.")
 			return
 		}
+		s.logInternalError(r, "falha ao excluir partida", err)
 		writeError(w, http.StatusInternalServerError, "Não foi possível excluir a partida.")
 		return
 	}
@@ -330,6 +498,7 @@ func (s *Server) handleClearMatches(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusUnauthorized, "Conta não encontrada.")
 			return
 		}
+		s.logInternalError(r, "falha ao limpar histórico de partidas", err)
 		writeError(w, http.StatusInternalServerError, "Não foi possível limpar o histórico.")
 		return
 	}

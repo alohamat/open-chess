@@ -4,7 +4,10 @@ services:
     container_name: open-chess-mongodb
     restart: unless-stopped
     ports:
-      - "27017:27017"
+      - "127.0.0.1:27017:27017"
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: "${MONGO_INITDB_ROOT_USERNAME:-}"
+      MONGO_INITDB_ROOT_PASSWORD: "${MONGO_INITDB_ROOT_PASSWORD:-}"
     volumes:
       - open_chess_mongo_data:/data/db
     healthcheck:
@@ -25,11 +28,14 @@ services:
     ports:
       - "8080:8080"
     environment:
+      APP_ENV: "${APP_ENV:-development}"
       PORT: "8080"
-      MONGO_URI: "mongodb://mongodb:27017"
-      MONGO_DB: "open_chess"
+      MONGO_URI: "${MONGO_URI:-mongodb://mongodb:27017}"
+      MONGO_DB: "${MONGO_DB:-open_chess}"
       JWT_SECRET: "${JWT_SECRET:-open-chess-dev-secret-change-in-production}"
+      JWT_TTL: "${JWT_TTL:-720h}"
       CORS_ORIGINS: "${CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}"
+      TRUST_PROXY: "${TRUST_PROXY:-false}"
 
 volumes:
   open_chess_mongo_data:

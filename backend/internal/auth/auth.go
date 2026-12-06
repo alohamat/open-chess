@@ -30,6 +30,18 @@ func NewTokenManager(secret string, ttl time.Duration) *TokenManager {
 	}
 }
 
+var dummyPasswordHash []byte
+
+func init() {
+	hash, err := bcrypt.GenerateFromPassword([]byte("open-chess-dummy-timing-password-never-used"), bcrypt.DefaultCost)
+	if err != nil {
+		// Precomputed valid bcrypt cost-10 fallback hash
+		dummyPasswordHash = []byte("$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy")
+		return
+	}
+	dummyPasswordHash = hash
+}
+
 func HashPassword(password string) (string, error) {
 	bytes, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 	if err != nil {
@@ -40,6 +52,17 @@ func HashPassword(password string) (string, error) {
 
 func CheckPassword(hash, password string) error {
 	return bcrypt.CompareHashAndPassword([]byte(hash), []byte(password))
+}
+
+func CheckDummyPassword(password string) error {
+	if err := bcrypt.CompareHashAndPassword(dummyPasswordHash, []byte(password)); err != nil {
+		return err
+	}
+	return bcrypt.ErrMismatchedHashAndPassword
+}
+
+func DummyPasswordHashCost() (int, error) {
+	return bcrypt.Cost(dummyPasswordHash)
 }
 
 func (tm *TokenManager) IssueToken(userID, username string) (string, error) {
