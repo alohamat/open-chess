@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { Chess } from "chess.js";
 import { MemoryRouter, Route, Routes, Link } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SoundProvider } from "../audio/SoundProvider";
@@ -10,19 +11,28 @@ import { createApiClient, type ApiClient } from "./api/client";
 import { BoardProvider } from "./BoardProvider";
 import { useBoardContext } from "./boardContext";
 import { CoachSettingsProvider } from "./CoachSettingsProvider";
+import { normalizeFenKey } from "./review/analysisEngine";
+import type { AnalysisEngine, EvaluateRequest, PositionEvaluation } from "./review/types";
+import type { UseChessGameOptions } from "./types";
 
 function SyncStatusBadge() {
   const { syncStatus } = useAuth();
   return <div data-testid="sync-status">{syncStatus}</div>;
 }
 
-function TestApp({ apiClient }: { apiClient?: ApiClient }) {
+function TestApp({
+  apiClient,
+  gameOptions,
+}: {
+  apiClient?: ApiClient;
+  gameOptions?: UseChessGameOptions;
+}) {
   return (
     <MemoryRouter initialEntries={["/"]}>
       <SoundProvider>
         <CoachSettingsProvider>
           <AuthProvider apiClient={apiClient}>
-            <BoardProvider>
+            <BoardProvider gameOptions={gameOptions}>
               <SyncStatusBadge />
               <nav>
                 <Link to="/">Tabuleiro</Link>
@@ -227,5 +237,153 @@ describe("BoardProvider", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("sends PATCH /api/matches/{id}/accuracy only once after post-game review finishes instead of per ply", async () => {
+    const user = userEvent.setup();
+    const emptyStats = {
+      totalGames: 0,
+      ratedGames: 0,
+      wins: 0,
+      draws: 0,
+      losses: 0,
+      winRate: 0,
+      averageAccuracy: null,
+      reviewedGames: 0,
+    };
+
+    localStorage.setItem(
+      "open-chess:auth-session",
+      JSON.stringify({
+        token: "jwt-review-once",
+        user: {
+          id: "u-review-once",
+          username: "Fischer",
+          createdAt: "2026-12-04T10:00:00Z",
+          stats: emptyStats,
+        },
+      }),
+    );
+
+    const patchCalls: Array<{ url: string; body: unknown }> = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      const body = init?.body ? JSON.parse(String(init.body)) : null;
+
+      if (url.endsWith("/api/matches/sync") && method === "POST") {
+        return new Response(JSON.stringify({ matches: [], stats: emptyStats }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/api/matches") && method === "POST") {
+        return new Response(
+          JSON.stringify({
+            match: body,
+            stats: { ...emptyStats, totalGames: 1 },
+          }),
+          { status: 201, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/accuracy") && method === "PATCH") {
+        patchCalls.push({ url, body });
+        return new Response(
+          JSON.stringify({
+            match: { id: "m", accuracy: body },
+            stats: { ...emptyStats, totalGames: 1, averageAccuracy: 90, reviewedGames: 1 },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      throw new Error(`Unexpected request: ${method} ${url}`);
+    });
+
+    // Stepped analysis engine so React renders between plies and exposes per-ply PATCH spam
+    let evalCounter = 0;
+    const steppedAnalysis: AnalysisEngine = {
+      evaluatePosition(req: EvaluateRequest): Promise<PositionEvaluation> {
+        evalCounter += 1;
+        const cpShift = evalCounter * 25;
+        return new Promise((resolve) => {
+          setTimeout(() => {
+            const chess = new Chess(req.fen);
+            const fenKey = normalizeFenKey(req.fen);
+            if (chess.isCheckmate()) {
+              resolve({
+                fenKey,
+                turn: chess.turn(),
+                terminal: "checkmate",
+                winner: chess.turn() === "w" ? "b" : "w",
+                bestMove: null,
+                cpWhite: null,
+                mateWhite: 0,
+                lines: [],
+              });
+              return;
+            }
+            const firstLegal = chess.moves({ verbose: true })[0];
+            const bestMove = firstLegal ? { from: firstLegal.from, to: firstLegal.to } : null;
+            resolve({
+              fenKey,
+              turn: chess.turn(),
+              terminal: null,
+              winner: null,
+              bestMove,
+              cpWhite: cpShift,
+              mateWhite: null,
+              lines: bestMove
+                ? [{ multipv: 1, depth: 10, cpWhite: cpShift, mateWhite: null, pv: [bestMove] }]
+                : [],
+            });
+          }, 10);
+        });
+      },
+      clearCache() {},
+      dispose() {},
+    };
+
+    const api = createApiClient({ baseUrl: "http://localhost:8080", fetchFn: fetchMock });
+    render(
+      <TestApp
+        apiClient={api}
+        gameOptions={{
+          analysisEngineFactory: () => steppedAnalysis,
+          analysisMovetimeMs: 5,
+          minBotMoveMs: 0,
+        }}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("sync-status")).toHaveTextContent("synced");
+    });
+
+    // Play Fool's Mate (4 plies)
+    await user.click(screen.getByText(/2 jogadores/i));
+    await user.click(screen.getByRole("button", { name: /iniciar partida/i }));
+    await user.click(screen.getByRole("button", { name: /^f2,/i }));
+    await user.click(screen.getByRole("button", { name: /^f3,/i }));
+    await user.click(screen.getByRole("button", { name: /^e7,/i }));
+    await user.click(screen.getByRole("button", { name: /^e5,/i }));
+    await user.click(screen.getByRole("button", { name: /^g2,/i }));
+    await user.click(screen.getByRole("button", { name: /^g4,/i }));
+    await user.click(screen.getByRole("button", { name: /^d8,/i }));
+    await user.click(screen.getByRole("button", { name: /^h4,/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /Revisar partida/i })).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole("button", { name: /Revisar partida/i }));
+
+    // Wait for full review to finish
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /Lance anterior/i })).toBeInTheDocument();
+    });
+
+    await waitFor(() => {
+      expect(patchCalls).toHaveLength(1);
+    });
   });
 });

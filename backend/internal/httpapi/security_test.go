@@ -895,3 +895,65 @@ func TestHTTPAPI_InternalStoreErrorsAreLoggedWithSlog(t *testing.T) {
 		t.Fatalf("expected structured JSON ERROR log entries, got: %s", logOutput)
 	}
 }
+
+func TestHTTPAPI_CrossSiteHTTPSRefreshCookieUsesSameSiteNoneAndSecure(t *testing.T) {
+	mem := store.NewMemoryStore()
+	tokens := auth.NewTokenManager("test-secret", 15*time.Minute)
+	handler := httpapi.NewHandlerWithOptions(mem, tokens, httpapi.Options{
+		CORSOrigins: []string{"https://openchess-neon.vercel.app", "http://localhost:5173"},
+	})
+	srv := httptest.NewServer(handler)
+	defer srv.Close()
+
+	body, _ := json.Marshal(map[string]string{
+		"username": "CrossSiteUser",
+		"password": "password123",
+	})
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/auth/register", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", "https://openchess-neon.vercel.app")
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatalf("register request: %v", err)
+	}
+	var regCookie *http.Cookie
+	for _, c := range resp.Cookies() {
+		if c.Name == httpapi.RefreshCookieName {
+			regCookie = c
+		}
+	}
+	resp.Body.Close()
+
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 register, got %d", resp.StatusCode)
+	}
+	if regCookie == nil {
+		t.Fatal("expected refresh cookie on cross-site register")
+	}
+	if regCookie.SameSite != http.SameSiteNoneMode || !regCookie.Secure || !regCookie.HttpOnly {
+		t.Fatalf("expected HttpOnly; Secure; SameSite=None for cross-site HTTPS origin, got %+v", regCookie)
+	}
+
+	// Logout from cross-site HTTPS origin must clear cookie using matching SameSite=None; Secure
+	logoutReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/auth/logout", nil)
+	logoutReq.Header.Set("Origin", "https://openchess-neon.vercel.app")
+	logoutReq.AddCookie(regCookie)
+	logoutResp, err := srv.Client().Do(logoutReq)
+	if err != nil {
+		t.Fatalf("logout request: %v", err)
+	}
+	var clearedCookie *http.Cookie
+	for _, c := range logoutResp.Cookies() {
+		if c.Name == httpapi.RefreshCookieName {
+			clearedCookie = c
+		}
+	}
+	logoutResp.Body.Close()
+
+	if logoutResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 logout, got %d", logoutResp.StatusCode)
+	}
+	if clearedCookie == nil || clearedCookie.SameSite != http.SameSiteNoneMode || !clearedCookie.Secure || clearedCookie.MaxAge >= 0 {
+		t.Fatalf("expected cleared cookie with SameSite=None; Secure; MaxAge<0, got %+v", clearedCookie)
+	}
+}

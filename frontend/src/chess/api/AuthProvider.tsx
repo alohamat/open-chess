@@ -677,6 +677,7 @@ export function AuthProvider({
     (id: string, accuracy: SavedMatchAccuracy) => {
       const previousMatches = matchesRef.current;
       const previousMatch = previousMatches.find((item) => item.id === id) ?? null;
+      if (!previousMatch) return;
       const nextLocal = updateMatchAccuracy(id, accuracy);
       const nextInMemory = previousMatches.map((item) =>
         item.id === id ? { ...item, accuracy } : item,
@@ -688,13 +689,11 @@ export function AuthProvider({
 
       const epoch = sessionEpochRef.current;
       const clearEpoch = clearEpochRef.current;
-      const updatedMatch = previousMatch ? { ...previousMatch, accuracy } : null;
+      const updatedMatch = { ...previousMatch, accuracy };
       setRemoteStats((prev) =>
         !prev || prev.totalGames <= previousMatches.length
           ? computePlayerStats(nextLocal)
-          : previousMatch && updatedMatch
-            ? applyPlayerStatsDelta(prev, previousMatch, updatedMatch)
-            : prev,
+          : applyPlayerStatsDelta(prev, previousMatch, updatedMatch),
       );
       beginSyncOp(epoch);
       enqueueMatchOp(id, async (prevOk) => {
@@ -717,6 +716,46 @@ export function AuthProvider({
           finishSyncOpSuccess(epoch);
           return true;
         } catch (err) {
+          if (
+            err instanceof ApiHttpError &&
+            err.status === 404 &&
+            sessionEpochRef.current === epoch &&
+            sessionRef.current
+          ) {
+            if (clearEpochRef.current !== clearEpoch) {
+              finishSyncOpSkipped(epoch);
+              return false;
+            }
+            const latestLocal =
+              matchesRef.current.find((item) => item.id === id) ?? null;
+            if (!latestLocal) {
+              finishSyncOpSkipped(epoch);
+              return false;
+            }
+            try {
+              const upsertRes = await withAuthenticatedToken(epoch, (tok) =>
+                apiClient.createMatch(tok, latestLocal),
+              );
+              if (sessionEpochRef.current !== epoch || !sessionRef.current) {
+                return false;
+              }
+              if (clearEpochRef.current !== clearEpoch) {
+                finishSyncOpSkipped(epoch);
+                return false;
+              }
+              persistSessionUpdate(sessionRef.current, upsertRes.stats);
+              setAuthError(null);
+              finishSyncOpSuccess(epoch);
+              return true;
+            } catch (upsertErr) {
+              finishSyncOpFailure(
+                epoch,
+                upsertErr,
+                clearEpochRef.current !== clearEpoch,
+              );
+              return false;
+            }
+          }
           finishSyncOpFailure(epoch, err, clearEpochRef.current !== clearEpoch);
           return false;
         }

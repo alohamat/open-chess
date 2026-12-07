@@ -32,6 +32,7 @@ type Config struct {
 	TrustProxy       bool
 	TrustedProxyHops int
 	CookieSecure     bool
+	CookieSameSite   string
 }
 
 func isLocalDevEnv(env string) bool {
@@ -61,6 +62,11 @@ func (c Config) Validate() error {
 		if strings.TrimSpace(origin) == "*" {
 			return errors.New("CORS_ORIGINS não pode usar wildcard '*' com autenticação baseada em cookies")
 		}
+	}
+	switch strings.ToLower(strings.TrimSpace(c.CookieSameSite)) {
+	case "", "auto", "lax", "none", "strict":
+	default:
+		return fmt.Errorf("COOKIE_SAME_SITE inválido (%q): informe auto, lax, none ou strict", c.CookieSameSite)
 	}
 
 	if c.IsProduction() {
@@ -162,6 +168,16 @@ func FromEnv() (Config, error) {
 		cookieSecure = parsedBool
 	}
 
+	cookieSameSite := "auto"
+	if rawSameSite := strings.ToLower(strings.TrimSpace(os.Getenv("COOKIE_SAME_SITE"))); rawSameSite != "" {
+		switch rawSameSite {
+		case "auto", "lax", "none", "strict":
+			cookieSameSite = rawSameSite
+		default:
+			return Config{}, fmt.Errorf("COOKIE_SAME_SITE inválido (%q): informe auto, lax, none ou strict", rawSameSite)
+		}
+	}
+
 	corsRaw := strings.TrimSpace(os.Getenv("CORS_ORIGINS"))
 	if corsRaw == "" {
 		corsRaw = "http://localhost:5173,http://127.0.0.1:5173"
@@ -187,6 +203,7 @@ func FromEnv() (Config, error) {
 		TrustProxy:       trustProxy,
 		TrustedProxyHops: trustedProxyHops,
 		CookieSecure:     cookieSecure,
+		CookieSameSite:   cookieSameSite,
 	}
 
 	if err := cfg.Validate(); err != nil {

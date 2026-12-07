@@ -22,6 +22,7 @@ func clearConfigEnv(t *testing.T) {
 		"TRUST_PROXY",
 		"TRUSTED_PROXY_HOPS",
 		"COOKIE_SECURE",
+		"COOKIE_SAME_SITE",
 	} {
 		t.Setenv(key, "")
 	}
@@ -153,6 +154,7 @@ func TestFromEnv_RejectsInvalidOptionsAndWildcardCORS(t *testing.T) {
 		{name: "negative TRUSTED_PROXY_HOPS", key: "TRUSTED_PROXY_HOPS", value: "-2"},
 		{name: "non-int TRUSTED_PROXY_HOPS", key: "TRUSTED_PROXY_HOPS", value: "two"},
 		{name: "invalid COOKIE_SECURE", key: "COOKIE_SECURE", value: "maybe"},
+		{name: "invalid COOKIE_SAME_SITE", key: "COOKIE_SAME_SITE", value: "invalid"},
 		{name: "wildcard CORS_ORIGINS", key: "CORS_ORIGINS", value: "*"},
 		{name: "wildcard in CORS_ORIGINS list", key: "CORS_ORIGINS", value: "http://localhost:5173, *"},
 	}

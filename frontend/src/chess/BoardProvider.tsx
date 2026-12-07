@@ -179,6 +179,9 @@ export function BoardProvider({ children, gameOptions }: BoardProviderProps) {
       status.kind === "playing" ||
       history.length === 0 ||
       savedMatchIdRef.current !== chess.matchId ||
+      review.reviewStatus === "analyzing" ||
+      review.reviewStatus === "error" ||
+      review.isAnalyzingLive ||
       !hasAccuracyValue(review.summary.whiteAccuracy, review.summary.blackAccuracy)
     ) {
       return;
@@ -190,7 +193,15 @@ export function BoardProvider({ children, gameOptions }: BoardProviderProps) {
       white: review.summary.whiteAccuracy,
       black: review.summary.blackAccuracy,
     });
-  }, [chess.matchId, history.length, recordMatchAccuracy, review.summary, status.kind]);
+  }, [
+    chess.matchId,
+    history.length,
+    recordMatchAccuracy,
+    review.isAnalyzingLive,
+    review.reviewStatus,
+    review.summary,
+    status.kind,
+  ]);
 
   const value = useMemo<BoardContextValue>(
     () => ({

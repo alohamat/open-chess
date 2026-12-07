@@ -48,7 +48,7 @@ export interface ApiClient {
   clearMatches(token: string): Promise<{ stats: PlayerStats }>;
 }
 
-export const DEFAULT_REQUEST_TIMEOUT_MS = 10_000;
+export const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 
 export interface CreateApiClientOptions {
   baseUrl?: string;

@@ -1,0 +1,12 @@
+{
+  "rewrites": [
+    {
+      "source": "/api/:path*",
+      "destination": "https://open-chess.onrender.com/api/:path*"
+    },
+    {
+      "source": "/((?!api/|assets/|stockfish/|pieces/|favicon\\.svg|theme-init\\.js).*)",
+      "destination": "/index.html"
+    }
+  ]
+}

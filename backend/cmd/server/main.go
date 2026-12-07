@@ -66,6 +66,7 @@ func main() {
 		TrustProxy:       cfg.TrustProxy,
 		TrustedProxyHops: cfg.TrustedProxyHops,
 		CookieSecure:     cfg.CookieSecure,
+		CookieSameSite:   cfg.CookieSameSite,
 		RefreshTTL:       cfg.RefreshTTL,
 	})
 

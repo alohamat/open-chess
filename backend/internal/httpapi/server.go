@@ -47,6 +47,7 @@ type Options struct {
 	TrustProxy       bool
 	TrustedProxyHops int
 	CookieSecure     bool
+	CookieSameSite   string
 	RefreshTTL       time.Duration
 	AuthRateLimit    *RateLimitConfig
 	Now              func() time.Time
@@ -60,6 +61,7 @@ type Server struct {
 	trustProxy       bool
 	trustedProxyHops int
 	cookieSecure     bool
+	cookieSameSite   string
 	refreshTTL       time.Duration
 	now              func() time.Time
 	loginIPLimiter   *slidingWindowLimiter
@@ -118,6 +120,7 @@ func NewHandlerWithOptions(st store.Store, tokens *auth.TokenManager, opts Optio
 		trustProxy:       opts.TrustProxy,
 		trustedProxyHops: hops,
 		cookieSecure:     opts.CookieSecure,
+		cookieSameSite:   strings.ToLower(strings.TrimSpace(opts.CookieSameSite)),
 		refreshTTL:       refreshTTL,
 		now:              nowFn,
 		loginIPLimiter:   newSlidingWindowLimiter(rlCfg.LoginIPMax, rlCfg.Window, nowFn),
@@ -393,31 +396,71 @@ func (s *Server) shouldUseSecureCookie(r *http.Request) bool {
 	return s.requestScheme(r) == "https"
 }
 
+func (s *Server) isCrossSiteCookieRequest(r *http.Request) (crossSite bool, httpsOrigin bool) {
+	secFetchSite := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")))
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin != "" && s.corsOrigins[origin] {
+		parsed, err := url.Parse(origin)
+		if err == nil && parsed.Host != "" {
+			if strings.EqualFold(parsed.Scheme, "https") {
+				httpsOrigin = true
+			}
+			if !strings.EqualFold(parsed.Host, r.Host) {
+				crossSite = true
+			}
+		}
+	}
+	if secFetchSite == "cross-site" {
+		crossSite = true
+	}
+	return crossSite, httpsOrigin
+}
+
+func (s *Server) refreshCookiePolicy(r *http.Request) (secure bool, sameSite http.SameSite) {
+	secure = s.shouldUseSecureCookie(r)
+	switch s.cookieSameSite {
+	case "strict":
+		return secure, http.SameSiteStrictMode
+	case "lax":
+		return secure, http.SameSiteLaxMode
+	case "none":
+		return true, http.SameSiteNoneMode
+	default:
+		crossSite, httpsOrigin := s.isCrossSiteCookieRequest(r)
+		if crossSite && (secure || httpsOrigin) {
+			return true, http.SameSiteNoneMode
+		}
+		return secure, http.SameSiteLaxMode
+	}
+}
+
 func (s *Server) setRefreshCookie(w http.ResponseWriter, r *http.Request, rawToken string, expiresAt time.Time) {
 	maxAge := int(expiresAt.Sub(s.now()).Seconds())
 	if maxAge < 1 {
 		maxAge = int(s.refreshTTL.Seconds())
 	}
+	secure, sameSite := s.refreshCookiePolicy(r)
 	http.SetCookie(w, &http.Cookie{
 		Name:     RefreshCookieName,
 		Value:    rawToken,
 		Path:     RefreshCookiePath,
 		HttpOnly: true,
-		Secure:   s.shouldUseSecureCookie(r),
-		SameSite: http.SameSiteLaxMode,
+		Secure:   secure,
+		SameSite: sameSite,
 		MaxAge:   maxAge,
 		Expires:  expiresAt.UTC(),
 	})
 }
 
 func (s *Server) clearRefreshCookie(w http.ResponseWriter, r *http.Request) {
+	secure, sameSite := s.refreshCookiePolicy(r)
 	http.SetCookie(w, &http.Cookie{
 		Name:     RefreshCookieName,
 		Value:    "",
 		Path:     RefreshCookiePath,
 		HttpOnly: true,
-		Secure:   s.shouldUseSecureCookie(r),
-		SameSite: http.SameSiteLaxMode,
+		Secure:   secure,
+		SameSite: sameSite,
 		MaxAge:   -1,
 		Expires:  time.Unix(0, 0).UTC(),
 	})
