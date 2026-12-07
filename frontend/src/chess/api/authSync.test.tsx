@@ -1416,7 +1416,7 @@ describe("AuthProvider & API sync (#23)", () => {
       expect(result.current.syncStatus).toBe("offline");
     });
 
-    // Later, review computes accuracy -> PATCH gets 404 -> AuthProvider heals by upserting match with accuracy
+    // Later, review computes accuracy -> known unsynced match skips doomed 404 PATCH and upserts directly via POST /api/matches
     act(() => {
       result.current.recordMatchAccuracy("m-404-heal", { white: 89.4, black: 76.2 });
     });
@@ -1430,9 +1430,97 @@ describe("AuthProvider & API sync (#23)", () => {
     expect(result.current.stats.averageAccuracy).toBe(89.4);
     expect(calls).toEqual([
       "POST:/api/matches",
-      "PATCH:/api/matches/m-404-heal/accuracy",
       "POST:/api/matches",
     ]);
+  });
+
+  it("heals via POST /api/matches upsert if PATCH /api/matches/{id}/accuracy unexpectedly returns 404", async () => {
+    const emptyStats = {
+      totalGames: 0,
+      ratedGames: 0,
+      wins: 0,
+      draws: 0,
+      losses: 0,
+      winRate: 0,
+      averageAccuracy: null,
+      reviewedGames: 0,
+    };
+
+    saveMatchToHistory({ ...sampleMatch("m-server-missing"), accuracy: null });
+    window.localStorage.setItem(
+      "open-chess:auth-session",
+      JSON.stringify({
+        token: "jwt-unexpected-404",
+        user: {
+          id: "u-unexpected-404",
+          username: "Smyslov",
+          createdAt: "2026-12-04T10:00:00Z",
+          stats: emptyStats,
+        },
+      }),
+    );
+
+    const calls: string[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+
+      if (url.endsWith("/api/matches/sync") && method === "POST") {
+        return new Response(
+          JSON.stringify({
+            matches: [sampleMatch("m-server-missing")],
+            stats: { ...emptyStats, totalGames: 1, ratedGames: 1, wins: 1, winRate: 100 },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/api/matches/m-server-missing/accuracy") && method === "PATCH") {
+        calls.push("PATCH");
+        return new Response(JSON.stringify({ error: "Partida não encontrada." }), {
+          status: 404,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/api/matches") && method === "POST") {
+        calls.push("POST");
+        const match = JSON.parse(String(init?.body)) as SavedMatch;
+        return new Response(
+          JSON.stringify({
+            match,
+            stats: {
+              ...emptyStats,
+              totalGames: 1,
+              ratedGames: 1,
+              wins: 1,
+              winRate: 100,
+              averageAccuracy: match.accuracy?.white ?? null,
+              reviewedGames: 1,
+            },
+          }),
+          { status: 201, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      throw new Error(`Unexpected request: ${method} ${url}`);
+    });
+
+    const api = createApiClient({ baseUrl: "http://localhost:8080", fetchFn: fetchMock });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <AuthProvider apiClient={api}>{children}</AuthProvider>
+    );
+    const { result } = renderHook(() => useAuth(), { wrapper });
+
+    await waitFor(() => {
+      expect(result.current.syncStatus).toBe("synced");
+    });
+
+    act(() => {
+      result.current.recordMatchAccuracy("m-server-missing", { white: 95.0, black: 80.0 });
+    });
+
+    await waitFor(() => {
+      expect(calls).toEqual(["PATCH", "POST"]);
+    });
+    expect(result.current.authError).toBeNull();
   });
 
   it("skips PATCH /api/matches/{id}/accuracy when the match no longer exists locally", async () => {

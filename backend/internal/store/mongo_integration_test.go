@@ -12,6 +12,8 @@ import (
 	"github.com/alohamat/open-chess/backend/internal/model"
 	"github.com/alohamat/open-chess/backend/internal/store"
 	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
 func TestMongoStore_Integration(t *testing.T) {
@@ -325,5 +327,80 @@ func TestMongoStore_Integration(t *testing.T) {
 	}
 	if _, _, err := ms.UpdateMatchAccuracy(ctx, missingUserID, orphanMatch.ID, model.MatchAccuracy{White: &w}); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("expected no orphan match document to exist for missing user, got err=%v", err)
+	}
+}
+
+func TestMongoStore_DropsLegacyUniqueIndexesCausingDuplicateNull500(t *testing.T) {
+	uri := os.Getenv("TEST_MONGO_URI")
+	if uri == "" {
+		t.Skip("TEST_MONGO_URI not set; skipping live MongoDB legacy index migration test")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	dbName := fmt.Sprintf("oc_leg_%d", time.Now().UnixNano())
+	rawClient, err := mongo.Connect(options.Client().ApplyURI(uri))
+	if err != nil {
+		t.Fatalf("connect raw mongo client: %v", err)
+	}
+	defer func() {
+		_ = rawClient.Database(dbName).Drop(context.Background())
+		_ = rawClient.Disconnect(context.Background())
+	}()
+
+	// Seed legacy unique index playerId_1_matchId_1 from earlier schema that caused
+	// E11000 duplicate key error { playerId: null, matchId: null } on 2nd+ match save.
+	matchesColl := rawClient.Database(dbName).Collection("matches")
+	_, err = matchesColl.Indexes().CreateMany(ctx, []mongo.IndexModel{
+		{
+			Keys:    bson.D{{Key: "playerId", Value: 1}, {Key: "matchId", Value: 1}},
+			Options: options.Index().SetName("playerId_1_matchId_1").SetUnique(true),
+		},
+		{
+			Keys:    bson.D{{Key: "playerId", Value: 1}, {Key: "playedAt", Value: -1}},
+			Options: options.Index().SetName("playerId_1_playedAt_-1"),
+		},
+	})
+	if err != nil {
+		t.Fatalf("seed legacy indexes: %v", err)
+	}
+
+	ms, err := store.NewMongoStore(ctx, uri, dbName)
+	if err != nil {
+		t.Fatalf("NewMongoStore with legacy indexes: %v", err)
+	}
+	defer func() {
+		_ = ms.Close(context.Background())
+	}()
+
+	user, err := ms.CreateUser(ctx, "RookCommander", "hashed-pw")
+	if err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+
+	// Upserting 2+ matches (including explicit null accuracy fields) must succeed without E11000
+	for i := 1; i <= 3; i++ {
+		m, err := (model.MatchInput{
+			ID:            fmt.Sprintf("legacy-heal-%d", i),
+			PlayedAt:      fmt.Sprintf("2026-12-07T19:0%d:00Z", i),
+			Mode:          model.ModeBot,
+			OpponentLabel: "Bot treinador (1320 Elo)",
+			PlayerColor:   "w",
+			WhiteName:     "RookCommander",
+			BlackName:     "Bot treinador",
+			Result:        "1-0",
+			ResultReason:  "Xeque-mate",
+			TimeControl:   "Sem relógio",
+			MovesCount:    12,
+			Accuracy:      &model.MatchAccuracy{White: nil, Black: nil},
+			PGN:           "1. e4 e5 2. Qh5 Nc6 3. Bc4 Nf6 4. Qxf7# 1-0",
+		}).ToMatch(user.ID)
+		if err != nil {
+			t.Fatalf("to match %d: %v", i, err)
+		}
+		if _, _, err := ms.UpsertMatch(ctx, m); err != nil {
+			t.Fatalf("upsert match %d failed (legacy index still present?): %v", i, err)
+		}
 	}
 }

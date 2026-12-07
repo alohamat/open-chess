@@ -74,7 +74,9 @@ export function AuthProvider({
   const sessionEpochRef = useRef(0);
   const clearEpochRef = useRef(0);
   const refreshPromiseRef = useRef<Promise<AuthSession> | null>(null);
+  const activeSyncPromiseRef = useRef<Promise<void> | null>(null);
   const pendingMatchOpsRef = useRef<Map<string, Promise<boolean>>>(new Map());
+  const unsyncedMatchIdsRef = useRef<Set<string>>(new Set());
   const clearBarrierRef = useRef<Promise<void> | null>(null);
   const inFlightSyncOpsRef = useRef(0);
   const syncHasFailureRef = useRef(false);
@@ -193,7 +195,9 @@ export function AuthProvider({
     sessionEpochRef.current += 1;
     clearEpochRef.current += 1;
     refreshPromiseRef.current = null;
+    activeSyncPromiseRef.current = null;
     pendingMatchOpsRef.current.clear();
+    unsyncedMatchIdsRef.current.clear();
     clearBarrierRef.current = null;
     inFlightSyncOpsRef.current = 0;
     syncHasFailureRef.current = false;
@@ -219,7 +223,9 @@ export function AuthProvider({
           sessionEpochRef.current += 1;
           clearEpochRef.current += 1;
           refreshPromiseRef.current = null;
+          activeSyncPromiseRef.current = null;
           pendingMatchOpsRef.current.clear();
+          unsyncedMatchIdsRef.current.clear();
           clearBarrierRef.current = null;
           inFlightSyncOpsRef.current = 0;
           syncHasFailureRef.current = false;
@@ -323,59 +329,75 @@ export function AuthProvider({
   const runSyncForSession = useCallback(
     async (epoch: number) => {
       if (sessionEpochRef.current !== epoch || !sessionRef.current) return;
-      beginSyncOp(epoch);
-      try {
-        if (clearBarrierRef.current) {
-          await clearBarrierRef.current;
-        }
-        if (sessionEpochRef.current !== epoch || !sessionRef.current) {
-          finishSyncOpSkipped(epoch);
-          return;
-        }
-        const pending = readPendingMatchDeletions();
-        if (pending.clearAll) {
-          await withAuthenticatedToken(epoch, (tok) => apiClient.clearMatches(tok));
-          if (sessionEpochRef.current !== epoch) return;
-          clearPendingClearAllMatches();
-        }
-
-        const remainingDeletes = readPendingMatchDeletions().deletedIds;
-        for (const deletedId of remainingDeletes) {
-          if (sessionEpochRef.current !== epoch) return;
-          try {
-            await withAuthenticatedToken(epoch, (tok) =>
-              apiClient.deleteMatch(tok, deletedId),
-            );
-          } catch (err) {
-            if (!(err instanceof ApiHttpError && err.status === 404)) {
-              throw err;
-            }
+      if (activeSyncPromiseRef.current) {
+        return activeSyncPromiseRef.current;
+      }
+      const task = (async () => {
+        if (sessionEpochRef.current !== epoch || !sessionRef.current) return;
+        beginSyncOp(epoch);
+        try {
+          if (clearBarrierRef.current) {
+            await clearBarrierRef.current;
           }
-          if (sessionEpochRef.current !== epoch) return;
-          removePendingMatchDeletion(deletedId);
-        }
+          if (sessionEpochRef.current !== epoch || !sessionRef.current) {
+            finishSyncOpSkipped(epoch);
+            return;
+          }
+          const pending = readPendingMatchDeletions();
+          if (pending.clearAll) {
+            await withAuthenticatedToken(epoch, (tok) => apiClient.clearMatches(tok));
+            if (sessionEpochRef.current !== epoch) return;
+            clearPendingClearAllMatches();
+          }
 
-        if (sessionEpochRef.current !== epoch || !sessionRef.current) return;
-        const localMatches = readMatchHistory();
-        const synced = await withAuthenticatedToken(epoch, (tok) =>
-          apiClient.syncMatches(tok, localMatches),
-        );
-        if (sessionEpochRef.current !== epoch || !sessionRef.current) return;
-        writeMatchHistoryOwner(sessionRef.current.user.id);
-        const stored = replaceMatchHistory(synced.matches);
-        matchesRef.current = stored;
-        setMatches(stored);
-        setNextMatchesCursor(synced.nextCursor ?? null);
-        const inferredHasMore =
-          typeof synced.hasMore === "boolean"
-            ? synced.hasMore
-            : synced.stats.totalGames > stored.length;
-        setHasMoreMatches(inferredHasMore);
-        persistSessionUpdate(sessionRef.current, synced.stats);
-        setAuthError(null);
-        finishSyncOpSuccess(epoch, true);
-      } catch (err) {
-        finishSyncOpFailure(epoch, err);
+          const remainingDeletes = readPendingMatchDeletions().deletedIds;
+          for (const deletedId of remainingDeletes) {
+            if (sessionEpochRef.current !== epoch) return;
+            try {
+              await withAuthenticatedToken(epoch, (tok) =>
+                apiClient.deleteMatch(tok, deletedId),
+              );
+            } catch (err) {
+              if (!(err instanceof ApiHttpError && err.status === 404)) {
+                throw err;
+              }
+            }
+            if (sessionEpochRef.current !== epoch) return;
+            removePendingMatchDeletion(deletedId);
+          }
+
+          if (sessionEpochRef.current !== epoch || !sessionRef.current) return;
+          const localMatches = readMatchHistory();
+          const synced = await withAuthenticatedToken(epoch, (tok) =>
+            apiClient.syncMatches(tok, localMatches),
+          );
+          if (sessionEpochRef.current !== epoch || !sessionRef.current) return;
+          unsyncedMatchIdsRef.current.clear();
+          writeMatchHistoryOwner(sessionRef.current.user.id);
+          const stored = replaceMatchHistory(synced.matches);
+          matchesRef.current = stored;
+          setMatches(stored);
+          setNextMatchesCursor(synced.nextCursor ?? null);
+          const inferredHasMore =
+            typeof synced.hasMore === "boolean"
+              ? synced.hasMore
+              : synced.stats.totalGames > stored.length;
+          setHasMoreMatches(inferredHasMore);
+          persistSessionUpdate(sessionRef.current, synced.stats);
+          setAuthError(null);
+          finishSyncOpSuccess(epoch, true);
+        } catch (err) {
+          finishSyncOpFailure(epoch, err);
+        }
+      })();
+
+      activeSyncPromiseRef.current = task;
+      try {
+        await task;
+      } finally {
+        if (activeSyncPromiseRef.current === task) {
+          activeSyncPromiseRef.current = null;
+        }
       }
     },
     [
@@ -411,7 +433,9 @@ export function AuthProvider({
         clearEpochRef.current += 1;
         const epoch = sessionEpochRef.current;
         refreshPromiseRef.current = null;
+        activeSyncPromiseRef.current = null;
         pendingMatchOpsRef.current.clear();
+        unsyncedMatchIdsRef.current.clear();
         clearBarrierRef.current = null;
         inFlightSyncOpsRef.current = 0;
         syncHasFailureRef.current = false;
@@ -651,11 +675,15 @@ export function AuthProvider({
             finishSyncOpSkipped(epoch);
             return false;
           }
+          unsyncedMatchIdsRef.current.delete(match.id);
           persistSessionUpdate(sessionRef.current, res.stats);
           setAuthError(null);
           finishSyncOpSuccess(epoch);
           return true;
         } catch (err) {
+          if (sessionEpochRef.current === epoch && clearEpochRef.current === clearEpoch) {
+            unsyncedMatchIdsRef.current.add(match.id);
+          }
           finishSyncOpFailure(epoch, err, clearEpochRef.current !== clearEpoch);
           return false;
         }
@@ -697,11 +725,51 @@ export function AuthProvider({
       );
       beginSyncOp(epoch);
       enqueueMatchOp(id, async (prevOk) => {
+        if (activeSyncPromiseRef.current) {
+          await activeSyncPromiseRef.current.catch(() => undefined);
+        }
         if (sessionEpochRef.current !== epoch || !sessionRef.current) return false;
         if (!prevOk || clearEpochRef.current !== clearEpoch) {
           finishSyncOpSkipped(epoch);
           return false;
         }
+        const upsertLatestLocal = async (): Promise<boolean> => {
+          const latestLocal =
+            matchesRef.current.find((item) => item.id === id) ?? null;
+          if (!latestLocal) {
+            finishSyncOpSkipped(epoch);
+            return false;
+          }
+          const upsertRes = await withAuthenticatedToken(epoch, (tok) =>
+            apiClient.createMatch(tok, latestLocal),
+          );
+          if (sessionEpochRef.current !== epoch || !sessionRef.current) {
+            return false;
+          }
+          if (clearEpochRef.current !== clearEpoch) {
+            finishSyncOpSkipped(epoch);
+            return false;
+          }
+          unsyncedMatchIdsRef.current.delete(id);
+          persistSessionUpdate(sessionRef.current, upsertRes.stats);
+          setAuthError(null);
+          finishSyncOpSuccess(epoch);
+          return true;
+        };
+
+        if (unsyncedMatchIdsRef.current.has(id)) {
+          try {
+            return await upsertLatestLocal();
+          } catch (upsertErr) {
+            finishSyncOpFailure(
+              epoch,
+              upsertErr,
+              clearEpochRef.current !== clearEpoch,
+            );
+            return false;
+          }
+        }
+
         try {
           const res = await withAuthenticatedToken(epoch, (tok) =>
             apiClient.updateMatchAccuracy(tok, id, accuracy),
@@ -726,27 +794,8 @@ export function AuthProvider({
               finishSyncOpSkipped(epoch);
               return false;
             }
-            const latestLocal =
-              matchesRef.current.find((item) => item.id === id) ?? null;
-            if (!latestLocal) {
-              finishSyncOpSkipped(epoch);
-              return false;
-            }
             try {
-              const upsertRes = await withAuthenticatedToken(epoch, (tok) =>
-                apiClient.createMatch(tok, latestLocal),
-              );
-              if (sessionEpochRef.current !== epoch || !sessionRef.current) {
-                return false;
-              }
-              if (clearEpochRef.current !== clearEpoch) {
-                finishSyncOpSkipped(epoch);
-                return false;
-              }
-              persistSessionUpdate(sessionRef.current, upsertRes.stats);
-              setAuthError(null);
-              finishSyncOpSuccess(epoch);
-              return true;
+              return await upsertLatestLocal();
             } catch (upsertErr) {
               finishSyncOpFailure(
                 epoch,
@@ -775,6 +824,7 @@ export function AuthProvider({
 
   const removeMatch = useCallback(
     (id: string) => {
+      unsyncedMatchIdsRef.current.delete(id);
       const previousMatches = matchesRef.current;
       const previousMatch = previousMatches.find((item) => item.id === id) ?? null;
       const nextLocal = deleteMatchFromHistory(id);
@@ -842,6 +892,7 @@ export function AuthProvider({
   );
 
   const clearAllMatches = useCallback(() => {
+    unsyncedMatchIdsRef.current.clear();
     clearMatchHistory();
     matchesRef.current = [];
     setMatches([]);

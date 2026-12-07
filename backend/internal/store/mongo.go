@@ -175,42 +175,106 @@ func NewMongoStore(ctx context.Context, uri, dbName string) (*MongoStore, error)
 	return s, nil
 }
 
+const (
+	idxUsersUsernameLower         = "usernameLower_1"
+	idxMatchesUserClientMatch     = "userId_1_clientMatchId_1"
+	idxMatchesUserPlayedAtMatchID = "userId_1_playedAt_-1_clientMatchId_-1"
+	idxRefreshTokenHash           = "tokenHash_1"
+	idxRefreshUserID              = "userId_1"
+	idxRefreshFamilyID            = "familyId_1"
+	idxRefreshExpiresAt           = "expiresAt_1"
+)
+
+func dropObsoleteIndexes(ctx context.Context, coll *mongo.Collection, keep map[string]bool) error {
+	cur, err := coll.Indexes().List(ctx)
+	if err != nil {
+		var cmdErr mongo.CommandError
+		if errors.As(err, &cmdErr) && cmdErr.Code == 26 {
+			return nil
+		}
+		return err
+	}
+	defer cur.Close(ctx)
+
+	var specs []struct {
+		Name string `bson:"name"`
+	}
+	if err := cur.All(ctx, &specs); err != nil {
+		return err
+	}
+	for _, spec := range specs {
+		if spec.Name == "" || spec.Name == "_id_" || keep[spec.Name] {
+			continue
+		}
+		if err := coll.Indexes().DropOne(ctx, spec.Name); err != nil {
+			var cmdErr mongo.CommandError
+			if errors.As(err, &cmdErr) && cmdErr.Code == 27 {
+				continue
+			}
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *MongoStore) ensureIndexes(ctx context.Context) error {
+	if err := dropObsoleteIndexes(ctx, s.users, map[string]bool{
+		idxUsersUsernameLower: true,
+	}); err != nil {
+		return err
+	}
 	_, err := s.users.Indexes().CreateOne(ctx, mongo.IndexModel{
 		Keys:    bson.D{{Key: "usernameLower", Value: 1}},
-		Options: options.Index().SetUnique(true),
+		Options: options.Index().SetName(idxUsersUsernameLower).SetUnique(true),
 	})
 	if err != nil {
 		return err
 	}
 
+	if err := dropObsoleteIndexes(ctx, s.matches, map[string]bool{
+		idxMatchesUserClientMatch:     true,
+		idxMatchesUserPlayedAtMatchID: true,
+	}); err != nil {
+		return err
+	}
 	_, err = s.matches.Indexes().CreateMany(ctx, []mongo.IndexModel{
 		{
 			Keys:    bson.D{{Key: "userId", Value: 1}, {Key: "clientMatchId", Value: 1}},
-			Options: options.Index().SetUnique(true),
+			Options: options.Index().SetName(idxMatchesUserClientMatch).SetUnique(true),
 		},
 		{
-			Keys: bson.D{{Key: "userId", Value: 1}, {Key: "playedAt", Value: -1}, {Key: "clientMatchId", Value: -1}},
+			Keys:    bson.D{{Key: "userId", Value: 1}, {Key: "playedAt", Value: -1}, {Key: "clientMatchId", Value: -1}},
+			Options: options.Index().SetName(idxMatchesUserPlayedAtMatchID),
 		},
 	})
 	if err != nil {
 		return err
 	}
 
+	if err := dropObsoleteIndexes(ctx, s.refreshTokens, map[string]bool{
+		idxRefreshTokenHash: true,
+		idxRefreshUserID:    true,
+		idxRefreshFamilyID:  true,
+		idxRefreshExpiresAt: true,
+	}); err != nil {
+		return err
+	}
 	_, err = s.refreshTokens.Indexes().CreateMany(ctx, []mongo.IndexModel{
 		{
 			Keys:    bson.D{{Key: "tokenHash", Value: 1}},
-			Options: options.Index().SetUnique(true),
+			Options: options.Index().SetName(idxRefreshTokenHash).SetUnique(true),
 		},
 		{
-			Keys: bson.D{{Key: "userId", Value: 1}},
+			Keys:    bson.D{{Key: "userId", Value: 1}},
+			Options: options.Index().SetName(idxRefreshUserID),
 		},
 		{
-			Keys: bson.D{{Key: "familyId", Value: 1}},
+			Keys:    bson.D{{Key: "familyId", Value: 1}},
+			Options: options.Index().SetName(idxRefreshFamilyID),
 		},
 		{
 			Keys:    bson.D{{Key: "expiresAt", Value: 1}},
-			Options: options.Index().SetExpireAfterSeconds(0),
+			Options: options.Index().SetName(idxRefreshExpiresAt).SetExpireAfterSeconds(0),
 		},
 	})
 	return err

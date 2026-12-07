@@ -129,6 +129,20 @@ describe("BoardProvider", () => {
       const body = init?.body ? JSON.parse(String(init.body)) : null;
       requests.push({ method, url, body });
 
+      if (url.endsWith("/api/auth/refresh") && method === "POST") {
+        return new Response(
+          JSON.stringify({
+            token: "jwt-reload-ended-refreshed",
+            user: {
+              id: "u-reload-ended",
+              username: "RookCommander",
+              createdAt: "2026-12-04T10:00:00Z",
+              stats: emptyStats,
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
       if (url.endsWith("/api/matches/sync") && method === "POST") {
         return new Response(JSON.stringify({ matches: [], stats: emptyStats }), {
           status: 200,
@@ -271,6 +285,20 @@ describe("BoardProvider", () => {
       const method = init?.method ?? "GET";
       const body = init?.body ? JSON.parse(String(init.body)) : null;
 
+      if (url.endsWith("/api/auth/refresh") && method === "POST") {
+        return new Response(
+          JSON.stringify({
+            token: "jwt-reload-ended-refreshed",
+            user: {
+              id: "u-reload-ended",
+              username: "RookCommander",
+              createdAt: "2026-12-04T10:00:00Z",
+              stats: emptyStats,
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
       if (url.endsWith("/api/matches/sync") && method === "POST") {
         return new Response(JSON.stringify({ matches: [], stats: emptyStats }), {
           status: 200,
@@ -385,5 +413,167 @@ describe("BoardProvider", () => {
     await waitFor(() => {
       expect(patchCalls).toHaveLength(1);
     });
+  });
+
+  it("does not re-POST or background-PATCH an already-finished Coach match restored from localStorage on reload", async () => {
+    const user = userEvent.setup();
+    const emptyStats = {
+      totalGames: 1,
+      ratedGames: 1,
+      wins: 0,
+      draws: 0,
+      losses: 1,
+      winRate: 0,
+      averageAccuracy: 72,
+      reviewedGames: 1,
+    };
+
+    localStorage.setItem(
+      "open-chess:auth-session",
+      JSON.stringify({
+        token: "jwt-reload-ended",
+        user: {
+          id: "u-reload-ended",
+          username: "RookCommander",
+          createdAt: "2026-12-04T10:00:00Z",
+          stats: emptyStats,
+        },
+      }),
+    );
+
+    const requests: string[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      requests.push(`${method} ${new URL(url).pathname}`);
+
+      if (url.endsWith("/api/auth/refresh") && method === "POST") {
+        return new Response(
+          JSON.stringify({
+            token: "jwt-reload-ended-refreshed",
+            user: {
+              id: "u-reload-ended",
+              username: "RookCommander",
+              createdAt: "2026-12-04T10:00:00Z",
+              stats: emptyStats,
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/api/matches/sync") && method === "POST") {
+        return new Response(
+          JSON.stringify({
+            matches: JSON.parse(String(init?.body)).matches,
+            stats: emptyStats,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/api/matches") && method === "POST") {
+        return new Response(
+          JSON.stringify({
+            match: JSON.parse(String(init?.body)),
+            stats: emptyStats,
+          }),
+          { status: 201, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/accuracy") && method === "PATCH") {
+        return new Response(JSON.stringify({ error: "Partida não encontrada." }), {
+          status: 404,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      throw new Error(`Unexpected request: ${method} ${url}`);
+    });
+
+    const quickAnalysis: AnalysisEngine = {
+      evaluatePosition(req: EvaluateRequest): Promise<PositionEvaluation> {
+        const chess = new Chess(req.fen);
+        const fenKey = normalizeFenKey(req.fen);
+        const firstLegal = chess.moves({ verbose: true })[0];
+        const bestMove = firstLegal ? { from: firstLegal.from, to: firstLegal.to } : null;
+        return Promise.resolve({
+          fenKey,
+          turn: chess.turn(),
+          terminal: chess.isCheckmate() ? "checkmate" : null,
+          winner: chess.isCheckmate() ? (chess.turn() === "w" ? "b" : "w") : null,
+          bestMove,
+          cpWhite: chess.isCheckmate() ? null : 20,
+          mateWhite: chess.isCheckmate() ? 0 : null,
+          lines: bestMove
+            ? [{ multipv: 1, depth: 8, cpWhite: 20, mateWhite: null, pv: [bestMove] }]
+            : [],
+        });
+      },
+      clearCache() {},
+      dispose() {},
+    };
+
+    const api = createApiClient({ baseUrl: "http://localhost:8080", fetchFn: fetchMock });
+
+    // Session 1: finish a Coach-mode match by resigning after 1. e4
+    render(
+      <TestApp
+        apiClient={api}
+        gameOptions={{
+          persistMatch: true,
+          analysisEngineFactory: () => quickAnalysis,
+          analysisMovetimeMs: 5,
+          minBotMoveMs: 0,
+          engineFactory: () => ({
+            chooseMove: () => Promise.resolve({ from: "e7", to: "e5" }),
+            newGame() {},
+            cancel() {},
+            dispose() {},
+          }),
+        }}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("sync-status")).toHaveTextContent("synced");
+    });
+
+    await user.click(screen.getByRole("switch", { name: /Jogar contra o bot treinador/i }));
+    await user.click(screen.getByRole("button", { name: /iniciar partida/i }));
+    await user.click(screen.getByRole("button", { name: /^e2,/i }));
+    await user.click(screen.getByRole("button", { name: /^e4,/i }));
+    await waitFor(() => {
+      expect(screen.getByText("e5")).toBeInTheDocument();
+    });
+    await user.click(screen.getByRole("button", { name: "Desistir" }));
+    await user.click(screen.getByRole("button", { name: /Confirmar desistência\?/i }));
+
+    await waitFor(() => {
+      expect(requests).toContain("POST /api/matches");
+    });
+
+    // Session 2: Simulate full browser reload with the finished Coach match in open-chess:current-match
+    cleanup();
+    requests.length = 0;
+
+    render(
+      <TestApp
+        apiClient={api}
+        gameOptions={{
+          persistMatch: true,
+          analysisEngineFactory: () => quickAnalysis,
+          analysisMovetimeMs: 5,
+          minBotMoveMs: 0,
+        }}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("sync-status")).toHaveTextContent("synced");
+    });
+
+    // Give background effects time to fire if buggy
+    await new Promise((r) => setTimeout(r, 60));
+
+    // Reload must ONLY refresh session + call POST /api/matches/sync — ZERO duplicate POST /api/matches and ZERO PATCH /accuracy!
+    expect(requests).toEqual(["POST /api/auth/refresh", "POST /api/matches/sync"]);
   });
 });

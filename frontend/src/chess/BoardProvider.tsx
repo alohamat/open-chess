@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useSound } from "../audio/soundContext";
 import { useAuth } from "./api/authContext";
 import { BoardClockContext, BoardContext, type BoardContextValue } from "./boardContext";
@@ -77,8 +77,24 @@ export function BoardProvider({ children, gameOptions }: BoardProviderProps) {
     chess.joinPrivateRoom(initialRoomCode);
   }, [chess, initialRoomCode]);
 
+  const initiallyEndedMatchId =
+    status.kind !== "playing" && history.length > 0 ? chess.matchId : null;
+  const [restoredEndedMatchId, setRestoredEndedMatchId] = useState<string | null>(
+    initiallyEndedMatchId,
+  );
+  if (
+    restoredEndedMatchId !== null &&
+    (status.kind === "playing" || restoredEndedMatchId !== chess.matchId)
+  ) {
+    setRestoredEndedMatchId(null);
+  }
+  const isRestoredEndedMatch = restoredEndedMatchId === chess.matchId;
+
   const coachActive =
-    chess.config.mode === "bot" && chess.config.coachMode && !chess.setupOpen;
+    chess.config.mode === "bot" &&
+    chess.config.coachMode &&
+    !chess.setupOpen &&
+    !isRestoredEndedMatch;
 
   const review = useGameReview({
     history,
@@ -89,10 +105,22 @@ export function BoardProvider({ children, gameOptions }: BoardProviderProps) {
     movetimeMs: gameOptions?.analysisMovetimeMs,
   });
 
-  const savedMatchIdRef = useRef<string | null>(null);
+  const allPliesEvaluated =
+    history.length > 0 &&
+    review.plies.length === history.length &&
+    review.plies.every(Boolean);
+
+  const savedMatchIdRef = useRef<string | null>(initiallyEndedMatchId);
   const recordedAccuracyKeyRef = useRef<string | null>(null);
   useEffect(() => {
-    if (status.kind === "playing" || history.length === 0) return;
+    if (status.kind === "playing") {
+      if (savedMatchIdRef.current === chess.matchId) {
+        savedMatchIdRef.current = null;
+        recordedAccuracyKeyRef.current = null;
+      }
+      return;
+    }
+    if (history.length === 0) return;
     if (savedMatchIdRef.current === chess.matchId) return;
     savedMatchIdRef.current = chess.matchId;
 
@@ -132,15 +160,14 @@ export function BoardProvider({ children, gameOptions }: BoardProviderProps) {
             : "Oponente"
           : "Pretas";
 
-    const initialAccuracy = hasAccuracyValue(
-      review.summary.whiteAccuracy,
-      review.summary.blackAccuracy,
-    )
-      ? {
-          white: review.summary.whiteAccuracy,
-          black: review.summary.blackAccuracy,
-        }
-      : null;
+    const initialAccuracy =
+      allPliesEvaluated &&
+      hasAccuracyValue(review.summary.whiteAccuracy, review.summary.blackAccuracy)
+        ? {
+            white: review.summary.whiteAccuracy,
+            black: review.summary.blackAccuracy,
+          }
+        : null;
 
     if (initialAccuracy) {
       recordedAccuracyKeyRef.current = `${chess.matchId}:${initialAccuracy.white}:${initialAccuracy.black}`;
@@ -162,6 +189,7 @@ export function BoardProvider({ children, gameOptions }: BoardProviderProps) {
       pgn,
     });
   }, [
+    allPliesEvaluated,
     chess.config,
     chess.matchId,
     chess.playerColor,
@@ -179,6 +207,8 @@ export function BoardProvider({ children, gameOptions }: BoardProviderProps) {
       status.kind === "playing" ||
       history.length === 0 ||
       savedMatchIdRef.current !== chess.matchId ||
+      (isRestoredEndedMatch && review.reviewStatus !== "ready") ||
+      !allPliesEvaluated ||
       review.reviewStatus === "analyzing" ||
       review.reviewStatus === "error" ||
       review.isAnalyzingLive ||
@@ -194,8 +224,10 @@ export function BoardProvider({ children, gameOptions }: BoardProviderProps) {
       black: review.summary.blackAccuracy,
     });
   }, [
+    allPliesEvaluated,
     chess.matchId,
     history.length,
+    isRestoredEndedMatch,
     recordMatchAccuracy,
     review.isAnalyzingLive,
     review.reviewStatus,
